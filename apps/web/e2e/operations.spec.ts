@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+const SAMPLE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
 test('staff logs in, advances paid order through counter states, and confirms delivery', async ({ page }) => {
   await page.goto('/');
   const navigation = page.getByRole('navigation', { name: 'Điều hướng chính' });
@@ -61,8 +64,21 @@ test('admin manages accounts, views overview KPIs, adds a drink, and restocks in
   await productDialog.getByLabel('Tên món').fill('Bạc xỉu đá');
   await productDialog.getByLabel('Giá cơ bản (VND)').fill('38000');
   await productDialog.getByLabel('Tồn kho').fill('15');
+  await productDialog.getByLabel('Tải ảnh sản phẩm từ máy').setInputFiles({
+    name: 'bac-xiu.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(SAMPLE_PNG_BASE64, 'base64'),
+  });
+  await expect(productDialog.getByText(/Đã tải ảnh lên/)).toBeVisible();
+  await expect(productDialog.locator('img[alt="Bạc xỉu đá"]')).toBeVisible();
+  await expect.poll(async () =>
+    productDialog.locator('img[alt="Bạc xỉu đá"]').evaluate((el) => (el as HTMLImageElement).naturalWidth),
+  ).toBeGreaterThan(0);
   await productDialog.getByRole('button', { name: 'Thêm món' }).click();
   await expect(page.getByText('Đã thêm món Bạc xỉu đá')).toBeVisible();
+  await expect.poll(async () =>
+    page.locator('img[alt="Bạc xỉu đá"]').first().evaluate((el) => (el as HTMLImageElement).naturalWidth),
+  ).toBeGreaterThan(0);
 
   await page.getByRole('button', { name: '+10 kho' }).first().click();
   await expect(page.getByText(/Đã nhập thêm 10 ly/)).toBeVisible();

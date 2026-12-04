@@ -1,6 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Between, DataSource, FindOptionsWhere, LessThanOrEqual, MoreThan, Raw } from 'typeorm';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Between, DataSource, EntityManager, FindOptionsWhere, LessThanOrEqual, MoreThan, Raw } from 'typeorm';
 import { Order, OrderStatus } from '../orders/order.entity';
+import { extractUploadedProductImageId } from '../products/dto/product-image-url.validator';
+import { ProductImage } from '../products/product-image.entity';
 import { Product } from '../products/product.entity';
 import { User, UserRole } from '../users/user.entity';
 import { CatalogQueryDto, CreateProductDto, UpdateProductDto } from './operations.dto';
@@ -9,6 +11,23 @@ export const LOW_STOCK_THRESHOLD = 5;
 
 function normalizeProductName(name: string): string {
   return name.trim().normalize('NFC').toLowerCase();
+}
+
+async function assertUploadedImageExists(
+  manager: EntityManager,
+  imageUrl: string | null | undefined,
+): Promise<void> {
+  if (!imageUrl) return;
+  const imageId = extractUploadedProductImageId(imageUrl);
+  if (!imageId) return;
+
+  const exists = await manager.getRepository(ProductImage).exists({ where: { id: imageId } });
+  if (!exists) {
+    throw new BadRequestException({
+      code: 'IMAGE_NOT_FOUND',
+      message: 'Ảnh tải lên không tồn tại hoặc đã bị xóa.',
+    });
+  }
 }
 
 @Injectable()
@@ -76,6 +95,8 @@ export class CatalogAdminService {
         });
       }
 
+      await assertUploadedImageExists(manager, input.imageUrl);
+
       const product = products.create({
         name: input.name.trim(),
         basePrice: input.basePrice,
@@ -117,7 +138,10 @@ export class CatalogAdminService {
 
       if (input.basePrice !== undefined) product.basePrice = input.basePrice;
       if (input.stock !== undefined) product.stock = input.stock;
-      if (input.imageUrl !== undefined) product.imageUrl = input.imageUrl;
+      if (input.imageUrl !== undefined) {
+        await assertUploadedImageExists(manager, input.imageUrl);
+        product.imageUrl = input.imageUrl;
+      }
 
       return products.save(product);
     });

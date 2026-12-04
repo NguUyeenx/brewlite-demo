@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { ProductsModule } from '../products/products.module';
 import { AccountsService } from './accounts.service';
 import { CatalogAdminService } from './catalog-admin.service';
 import { FulfillmentService } from './fulfillment.service';
@@ -12,7 +13,7 @@ import {
 } from './operations.controller';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, ProductsModule],
   controllers: [
     AccountsController,
     AdminOverviewController,

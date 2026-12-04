@@ -1,18 +1,42 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiBody,
   ApiConflictResponse,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/guards/roles.guard';
 import type { AccountIdentity } from '../auth/strategies/jwt.strategy';
+import {
+  MAX_UPLOAD_TRANSPORT_BYTES,
+  ProductImagesService,
+  type UploadedImageFile,
+} from '../products/product-images.service';
 import { UserRole } from '../users/user.entity';
 import { AccountsService } from './accounts.service';
 import { CatalogAdminService } from './catalog-admin.service';
@@ -91,13 +115,40 @@ export class AdminOverviewController {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
 export class CatalogAdminController {
-  constructor(private readonly catalog: CatalogAdminService) {}
+  constructor(
+    private readonly catalog: CatalogAdminService,
+    private readonly productImages: ProductImagesService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List and filter products with inventory counters' })
   @ApiOkResponse({ description: 'Paginated product list and stock counters.' })
   list(@Query() query: CatalogQueryDto) {
     return this.catalog.list(query);
+  }
+
+  @Post('images')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_UPLOAD_TRANSPORT_BYTES, files: 1 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiOperation({ summary: 'Upload a product image (JPEG, PNG, or WebP, max 2 MB)' })
+  @ApiCreatedResponse({ description: 'Image stored and ready to attach to a product.' })
+  @ApiBadRequestResponse({ description: 'IMAGE_FILE_REQUIRED or UNSUPPORTED_IMAGE_TYPE' })
+  @ApiPayloadTooLargeResponse({ description: 'IMAGE_FILE_TOO_LARGE' })
+  uploadImage(@UploadedFile() file: UploadedImageFile | undefined) {
+    return this.productImages.store(file);
   }
 
   @Post()

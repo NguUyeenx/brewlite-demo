@@ -5,12 +5,12 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUrl,
   Max,
   MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
+import { IsProductImageUrl } from './product-image-url.validator';
 
 export class UpdateProductDto {
   @ApiPropertyOptional({ example: 'Cà phê sữa đá', maxLength: 120 })
@@ -49,6 +49,6 @@ export class UpdateProductDto {
   @ValidateIf((_object, value: unknown) => value !== null && value !== undefined)
   @IsString()
   @MaxLength(2048)
-  @IsUrl({ protocols: ['https'], require_protocol: true })
+  @IsProductImageUrl()
   imageUrl?: string | null;
 }

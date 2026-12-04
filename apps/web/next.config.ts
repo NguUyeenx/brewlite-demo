@@ -19,11 +19,31 @@ function buildConnectSources(): string {
   return [...sources].join(' ');
 }
 
+function buildImageSources(): string {
+  const sources = new Set<string>([
+    "'self'",
+    'data:',
+    'blob:',
+    'https:',
+    'http://localhost:3001',
+    'http://127.0.0.1:4174',
+  ]);
+  const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (configuredApiUrl) {
+    try {
+      sources.add(new URL(configuredApiUrl).origin);
+    } catch {
+      // Ignore relative paths like /api or malformed values.
+    }
+  }
+  return [...sources].join(' ');
+}
+
 const cspDirectives = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https:",
+  `img-src ${buildImageSources()}`,
   "font-src 'self' data:",
   "worker-src 'self'",
   `connect-src ${buildConnectSources()}`,

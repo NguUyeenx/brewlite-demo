@@ -1,6 +1,7 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { Order, OrderStatus } from '../orders/order.entity';
+import { ProductImage } from '../products/product-image.entity';
 import { Product } from '../products/product.entity';
 import { User, UserRole } from '../users/user.entity';
 import { CatalogAdminService } from './catalog-admin.service';
@@ -48,6 +49,39 @@ describe('CatalogAdminService', () => {
     await expect(
       service.create({ name: '  cà phê muối  ', basePrice: 40000, stock: 20, imageUrl: null }),
     ).rejects.toMatchObject({ response: { code: 'PRODUCT_NAME_CONFLICT' } });
+  });
+
+  it('verifies uploaded product image references on create', async () => {
+    const uploadedId = '11111111-2222-4333-8444-555555555555';
+    const imageUrl = `/products/images/${uploadedId}`;
+    const productRepo = {
+      find: jest.fn(async () => []),
+      create: jest.fn((value: Partial<Product>) => Object.assign(new Product(), value)),
+      save: jest.fn(async (entity: Product) => Object.assign(new Product(), entity, { id: productId })),
+    };
+    const imageRepo = {
+      exists: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+    };
+    const manager = {
+      query: jest.fn(async () => []),
+      getRepository: jest.fn((entity: unknown) => {
+        if (entity === Product) return productRepo;
+        if (entity === ProductImage) return imageRepo;
+        throw new Error('Unexpected repository');
+      }),
+    };
+    const dataSource = {
+      transaction: jest.fn(async (cb: (m: typeof manager) => Promise<unknown>) => cb(manager)),
+    } as unknown as DataSource;
+    const service = new CatalogAdminService(dataSource);
+
+    const created = await service.create({ name: 'Bạc xỉu đá', basePrice: 38000, stock: 15, imageUrl });
+    expect(created).toMatchObject({ name: 'Bạc xỉu đá', imageUrl });
+    expect(imageRepo.exists).toHaveBeenCalledWith({ where: { id: uploadedId } });
+
+    await expect(
+      service.create({ name: 'Trà đào', basePrice: 35000, stock: 10, imageUrl }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('updates product stock and pricing under pessimistic lock and rejects missing products', async () => {

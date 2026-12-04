@@ -5,12 +5,12 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUrl,
   Max,
   MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
+import { IsProductImageUrl } from './product-image-url.validator';
 
 export class CreateProductDto {
   @ApiProperty({ example: 'Cà phê sữa đá', description: 'Tên sản phẩm', maxLength: 120 })
@@ -34,7 +34,7 @@ export class CreateProductDto {
 
   @ApiPropertyOptional({
     example: 'https://images.unsplash.com/photo-1664515725366-e8328e9dc834?auto=format&fit=crop&w=800&q=80',
-    description: 'Link ảnh HTTPS của sản phẩm',
+    description: 'Link ảnh HTTPS hoặc đường dẫn ảnh đã tải lên (/products/images/<uuid>)',
     nullable: true,
     maxLength: 2048,
   })
@@ -47,6 +47,6 @@ export class CreateProductDto {
   @ValidateIf((_object, value: unknown) => value !== null && value !== undefined)
   @IsString()
   @MaxLength(2048)
-  @IsUrl({ protocols: ['https'], require_protocol: true })
+  @IsProductImageUrl()
   imageUrl?: string | null;
 }

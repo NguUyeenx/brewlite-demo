@@ -1,7 +1,14 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
-import { ApiError, apiRequest, errorMessage, formatPrice } from '@/lib/api';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  ApiError,
+  apiRequest,
+  errorMessage,
+  formatPrice,
+  UPLOADED_PRODUCT_IMAGE_PATH_RE,
+  uploadProductImage,
+} from '@/lib/api';
 import { saveToken } from '@/lib/session';
 import {
   EmptyPanel, inputClass, LoadingPanel, Message, OperationsDialog,
@@ -25,6 +32,51 @@ const filterLabels: Array<{ value: StockFilter; label: string; countKey: keyof C
   { value: 'out_of_stock', label: 'Hết hàng', countKey: 'outOfStock', badgeClass: 'bg-[#faeae4] text-[#872c28]' },
 ];
 
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const COMPRESS_THRESHOLD_BYTES = 350 * 1024;
+const MAX_IMAGE_DIMENSION = 960;
+const ALLOWED_UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+async function prepareProductImageFile(file: File): Promise<File> {
+  if (file.type && !ALLOWED_UPLOAD_TYPES.has(file.type)) {
+    throw new Error('Chỉ hỗ trợ ảnh định dạng JPEG, PNG hoặc WebP.');
+  }
+  if (file.size <= COMPRESS_THRESHOLD_BYTES || typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    return file;
+  }
+
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const longestSide = Math.max(bitmap.width, bitmap.height);
+      const scale = longestSide > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / longestSide : 1;
+      const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
+      const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+
+      const outputType = file.type === 'image/png' ? 'image/webp' : (file.type || 'image/jpeg');
+      const compressed = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((blob) => resolve(blob), outputType, 0.84),
+      );
+      if (!compressed || compressed.size === 0 || compressed.size >= file.size) {
+        return file;
+      }
+      const ext = outputType === 'image/webp' ? 'webp' : 'jpg';
+      const baseName = file.name.replace(/\.[^.]+$/, '') || 'product-image';
+      return new File([compressed], `${baseName}.${ext}`, { type: outputType });
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return file;
+  }
+}
+
 function ProductForm({ product, token, onClose, onSave }: {
   product: Product | null;
   token: string;
@@ -35,12 +87,57 @@ function ProductForm({ product, token, onClose, onSave }: {
   const [basePrice, setBasePrice] = useState(product ? String(product.basePrice) : '35000');
   const [stock, setStock] = useState(product ? String(product.stock) : '30');
   const [imageUrl, setImageUrl] = useState(product?.imageUrl ?? '');
+  const [uploadNotice, setUploadNotice] = useState('');
+  const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const trimmedImageValue = imageUrl.trim();
+  const isUploadedImage = UPLOADED_PRODUCT_IMAGE_PATH_RE.test(trimmedImageValue);
+  const previewImageUrl = (() => {
+    if (!trimmedImageValue) return null;
+    if (isUploadedImage) return trimmedImageValue;
+    try {
+      const parsed = new URL(trimmedImageValue);
+      return parsed.protocol === 'https:' ? trimmedImageValue : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
+    const selected = event.target.files?.[0];
+    event.target.value = '';
+    if (!selected || uploading || saving) return;
+
+    setError('');
+    setUploadNotice('');
+    setUploading(true);
+    try {
+      const prepared = await prepareProductImageFile(selected);
+      if (prepared.size > MAX_IMAGE_BYTES) {
+        setError('Ảnh vượt quá giới hạn 2 MB. Hãy chọn ảnh nhỏ hơn.');
+        return;
+      }
+      const uploaded = await uploadProductImage(prepared, token);
+      setImageUrl(uploaded.imageUrl);
+      const kb = Math.max(1, Math.round(uploaded.sizeBytes / 1024));
+      setUploadNotice(`Đã tải ảnh lên (${kb} KB).`);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        saveToken(null);
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : errorMessage(err));
+    } finally {
+      setUploading(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || uploading) return;
     setError('');
     const trimmedName = name.trim();
     const parsedPrice = Number(basePrice);
@@ -59,7 +156,7 @@ function ProductForm({ product, token, onClose, onSave }: {
       setError('Số lượng tồn kho phải là số nguyên từ 0 đến 100.000.');
       return;
     }
-    if (trimmedImage) {
+    if (trimmedImage && !UPLOADED_PRODUCT_IMAGE_PATH_RE.test(trimmedImage)) {
       try {
         const parsedUrl = new URL(trimmedImage);
         if (parsedUrl.protocol !== 'https:') {
@@ -96,7 +193,7 @@ function ProductForm({ product, token, onClose, onSave }: {
   }
 
   return (
-    <OperationsDialog title={product ? 'Cập nhật món' : 'Thêm món mới'} busy={saving} onClose={onClose}>
+    <OperationsDialog title={product ? 'Cập nhật món' : 'Thêm món mới'} busy={saving || uploading} onClose={onClose}>
       <form onSubmit={submit} noValidate>
         <fieldset disabled={saving} className="space-y-4 px-4 py-4 sm:px-6">
           <div className="space-y-1">
@@ -113,16 +210,93 @@ function ProductForm({ product, token, onClose, onSave }: {
               <input id="catalog-stock" className={inputClass + ' tabular-nums'} type="number" min={0} max={100000} step={1} value={stock} onChange={(e) => setStock(e.target.value)} required />
             </div>
           </div>
-          <div className="space-y-1">
-            <label className="block text-sm font-semibold" htmlFor="catalog-image">Link ảnh HTTPS (tùy chọn)</label>
-            <input id="catalog-image" className={inputClass} type="url" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} maxLength={2048} placeholder="https://images.unsplash.com/..." />
+          <div className="space-y-3 rounded-xl border border-[#18221b]/12 bg-[#f8f5ec] p-3">
+            <div className="flex items-start gap-3">
+              <div className="relative size-20 shrink-0 overflow-hidden rounded-xl border border-[#18221b]/12 bg-[#eae4d6]">
+                <ProductPhoto
+                  product={{
+                    id: product?.id ?? 'preview',
+                    name: name.trim() || 'Xem trước món',
+                    basePrice: 0,
+                    stock: 1,
+                    imageUrl: previewImageUrl,
+                  }}
+                  sizes="80px"
+                />
+              </div>
+              <div className="min-w-0 flex-1 space-y-2">
+                <p className="text-sm font-semibold text-[#18221b]">Hình ảnh sản phẩm</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    id="catalog-image-file"
+                    aria-label="Tải ảnh sản phẩm từ máy"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={uploading || saving}
+                    onChange={(e) => void handleFileSelect(e)}
+                  />
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={uploading || saving}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {uploading ? 'Đang tải ảnh…' : 'Chọn ảnh từ máy'}
+                  </button>
+                  {trimmedImageValue && (
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={uploading || saving}
+                      onClick={() => {
+                        setImageUrl('');
+                        setUploadNotice('');
+                        setError('');
+                      }}
+                    >
+                      Xóa ảnh
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-[#5c655c]">
+                  Hỗ trợ JPG, PNG, WebP (tối đa 2 MB; ảnh lớn tự nén về 960px).
+                </p>
+                {(uploadNotice || isUploadedImage) && (
+                  <p className="text-xs font-semibold text-[#1e4635]" role="status">
+                    {uploadNotice || 'Đang dùng ảnh đã tải lên từ máy chủ.'}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="space-y-1 border-t border-[#18221b]/10 pt-2.5">
+              <label className="block text-xs font-semibold text-[#535a53]" htmlFor="catalog-image">
+                Hoặc dán link ảnh HTTPS (tùy chọn)
+              </label>
+              <input
+                id="catalog-image"
+                className={inputClass}
+                type="text"
+                inputMode="url"
+                value={isUploadedImage ? '' : imageUrl}
+                onChange={(e) => {
+                  setUploadNotice('');
+                  setImageUrl(e.target.value);
+                }}
+                maxLength={2048}
+                placeholder={isUploadedImage ? 'Dán link https:// mới để thay ảnh đã tải lên…' : 'https://images.unsplash.com/...'}
+              />
+            </div>
           </div>
         </fieldset>
         <div className="sticky bottom-0 border-t border-[#18221b]/10 bg-[#fffdf8] px-4 py-3 sm:px-6">
           {error && <div className="mb-2"><Message tone="error">{error}</Message></div>}
           <div className="flex flex-wrap justify-end gap-2">
-            <button className={secondaryButton} type="button" disabled={saving} onClick={onClose}>Hủy</button>
-            <button className={primaryButton} disabled={saving}>{saving ? 'Đang lưu…' : product ? 'Lưu món' : 'Thêm món'}</button>
+            <button className={secondaryButton} type="button" disabled={saving || uploading} onClick={onClose}>Hủy</button>
+            <button className={primaryButton} disabled={saving || uploading}>
+              {uploading ? 'Đang tải ảnh…' : saving ? 'Đang lưu…' : product ? 'Lưu món' : 'Thêm món'}
+            </button>
           </div>
         </div>
       </form>

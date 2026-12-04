@@ -31,6 +31,11 @@ const messages: Record<string, string> = {
   VALIDATION_ERROR: 'Vui lòng kiểm tra lại thông tin đã nhập.',
   PRODUCT_NOT_FOUND: 'Món này không còn trong thực đơn.',
   PRODUCT_NAME_CONFLICT: 'Tên món này đã tồn tại trong thực đơn.',
+  IMAGE_FILE_REQUIRED: 'Hãy chọn tệp ảnh hợp lệ để tải lên.',
+  IMAGE_FILE_TOO_LARGE: 'Ảnh vượt quá giới hạn 2 MB. Hãy chọn ảnh nhỏ hơn.',
+  UNSUPPORTED_IMAGE_TYPE: 'Chỉ hỗ trợ ảnh định dạng JPEG, PNG hoặc WebP.',
+  IMAGE_NOT_FOUND: 'Ảnh tải lên không tồn tại hoặc đã bị xóa.',
+  HTTP_413: 'Tệp ảnh quá lớn (tối đa 2 MB).',
   SELF_ADMIN_LOCKOUT: 'Bạn cần giữ quyền quản trị và trạng thái hoạt động cho tài khoản đang dùng.',
   ACCOUNT_NOT_FOUND: 'Không tìm thấy tài khoản.',
   ORDER_NOT_FOUND: 'Không tìm thấy đơn hàng này.',
@@ -70,10 +75,30 @@ function fallbackMessage(status: number, value: unknown): string {
   }
 }
 
+export const UPLOADED_PRODUCT_IMAGE_PATH_RE =
+  /^\/products\/images\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function resolveMediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (url.startsWith('/products/images/')) {
+    return `${apiUrl}${url}`;
+  }
+  return url;
+}
+
+export interface UploadedProductImageResponse {
+  id: string;
+  imageUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
 export async function apiRequest<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
-  if (init.body) headers.set('Content-Type', 'application/json');
+  if (init.body && !(init.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   const response = await fetch(`${apiUrl}${path}`, { ...init, headers });
@@ -86,6 +111,15 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, token?
     throw new ApiError(message, response.status, code, validationDetails(detail.details));
   }
   return body as T;
+}
+
+export function uploadProductImage(file: File, token: string): Promise<UploadedProductImageResponse> {
+  const form = new FormData();
+  form.append('file', file);
+  return apiRequest<UploadedProductImageResponse>('/admin/products/images', {
+    method: 'POST',
+    body: form,
+  }, token);
 }
 
 export function errorMessage(error: unknown): string {

@@ -212,7 +212,7 @@ Tài liệu OpenAPI tương tác được phục vụ tại `/api-docs`.
 
 | Nhóm | Method | Endpoint | Mô tả | Xác thực |
 |---|---|---|---|---|
-| **Catalog** | `GET` | `/products`, `/products/:id` | Danh sách & chi tiết đồ uống | Public |
+| **Catalog** | `GET` | `/products`, `/products/:id`, `/products/images/:id` | Danh sách, chi tiết đồ uống & phục vụ ảnh đã tải lên | Public |
 | | `GET` | `/pricing/options` | Danh sách size/topping và phụ thu | Public |
 | **Auth & Profile** | `POST` | `/auth/register`, `/auth/login` | Đăng ký & đăng nhập cấp JWT | Public |
 | | `GET`, `PATCH` | `/auth/me` | Đọc & tự cập nhật họ tên / email (xoay vòng JWT khi đổi email) | JWT |
@@ -223,7 +223,7 @@ Tài liệu OpenAPI tương tác được phục vụ tại `/api-docs`.
 | **Vận hành quầy** | `GET`, `PATCH` | `/staff/orders`, `/staff/orders/:id/status` | Xem hàng đợi & chuyển trạng thái pha chế / sẵn sàng / đã giao | Staff / Admin |
 | **Quản trị** | `GET` | `/admin/overview` | Thống kê doanh thu, hàng đợi, tồn kho, tài khoản | Admin |
 | | `GET`, `POST`, `PUT` | `/admin/users`, `/admin/users/:id` | Danh sách, tạo mới, cập nhật vai trò/trạng thái/mật khẩu | Admin |
-| | `GET`, `POST`, `PATCH` | `/admin/products`, `/admin/products/:id` | Danh sách món kèm kho, thêm món, sửa giá & nhập kho | Admin |
+| | `GET`, `POST`, `PATCH` | `/admin/products`, `/admin/products/:id`, `POST /admin/products/images` | Danh sách món kèm kho, thêm/sửa món, nhập kho & tải ảnh sản phẩm từ máy (JPG/PNG/WebP ≤ 2 MB) | Admin |
 | **Hệ thống** | `GET` | `/health` | Kiểm tra trạng thái API & kết nối PostgreSQL | Public |
 
 **Khởi tạo tài khoản Admin đầu tiên khi tắt `SEED_DEMO_ACCOUNTS`:**
@@ -242,8 +242,8 @@ docker compose exec \
 
 | Lớp kiểm thử | Công cụ | Phạm vi đã xác minh |
 |---|---|---|
-| **Backend Lint & Type-Check** | `oxlint --type-aware` | 0 warnings, 0 errors (104 files) |
-| **Backend Unit Tests** | Jest | 31 suites · 142 tests pass |
+| **Backend Lint & Type-Check** | `oxlint --type-aware` | 0 warnings, 0 errors (112 files) |
+| **Backend Unit Tests** | Jest | 34 suites · 152 tests pass |
 | **Backend PG Integration & HTTP E2E** | Jest + Supertest + PostgreSQL cô lập | Giữ chỗ tồn kho, transaction, idempotency, RBAC & luồng auth/order/payment |
 | **Frontend Lint & Build** | ESLint + Next.js Production Build | 0 errors · prerender đầy đủ 6 routes |
 | **Browser E2E** | Playwright (Chromium) | 9/9 specs pass (Storefront checkout, Staff queue, Admin catalog/users, Self-service profile/password) |

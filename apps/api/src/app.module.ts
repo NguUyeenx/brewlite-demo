@@ -16,6 +16,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { CreatePaymentAttempts1763000000000 } from './database/migrations/1763000000000-create-payment-attempts';
 import { PaymentsModule } from './payments/payments.module';
 import { AddRolesAndFulfillment1764000000000 } from './database/migrations/1764000000000-add-roles-and-fulfillment';
+import { CreateProductImages1765000000000 } from './database/migrations/1765000000000-create-product-images';
 import { OperationsModule } from './operations/operations.module';
 
 @Module({
@@ -36,6 +37,7 @@ import { OperationsModule } from './operations/operations.module';
           CreateOrdersInventory1762000000000,
           CreatePaymentAttempts1763000000000,
           AddRolesAndFulfillment1764000000000,
+          CreateProductImages1765000000000,
         ],
         retryAttempts: 1,
         retryDelay: 1000,

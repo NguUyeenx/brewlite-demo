@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { formatPrice } from '@/lib/api';
+import { formatPrice, resolveMediaUrl } from '@/lib/api';
 import type { Account } from '@/lib/session';
 
 export interface Product {
@@ -36,6 +36,7 @@ const CONFIGURED_IMAGE_HOSTS = new Set([
 ]);
 
 function shouldBypassOptimizer(url: string): boolean {
+  if (url.startsWith('/api/') || url.startsWith('/products/images/')) return true;
   if (url.startsWith('/')) return false;
   try {
     return !CONFIGURED_IMAGE_HOSTS.has(new URL(url).hostname);
@@ -133,7 +134,7 @@ export function ShopHeader({ view, account, signedIn, cartCount, busy, openMenu,
 
 export function ProductPhoto({ product, sizes, priority = false }: { product: Product; sizes: string; priority?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const photo = product.imageUrl;
+  const photo = resolveMediaUrl(product.imageUrl);
   return photo && photo !== failedUrl ? (
     <Image
       src={photo}

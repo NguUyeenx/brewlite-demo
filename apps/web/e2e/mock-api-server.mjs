@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const product = {
@@ -101,17 +102,23 @@ const adminCatalog = [
   },
 ];
 
-function readJsonBody(request) {
+const uploadedImages = new Map();
+
+function readRawBody(request) {
   return new Promise((resolve) => {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
-    request.on('end', () => {
-      try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch {
-        resolve({});
-      }
-    });
+    request.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+function readJsonBody(request) {
+  return readRawBody(request).then((raw) => {
+    try {
+      return raw.length ? JSON.parse(raw.toString('utf8')) : {};
+    } catch {
+      return {};
+    }
   });
 }
 
@@ -142,6 +149,22 @@ const server = createServer(async (request, response) => {
 
   if (request.method === 'GET' && url.pathname === '/products') {
     body = [product];
+  } else if (request.method === 'GET' && /^\/products\/images\/[^/]+$/.test(url.pathname)) {
+    const imageId = url.pathname.split('/')[3];
+    const stored = uploadedImages.get(imageId);
+    if (!stored) {
+      response.writeHead(404, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ code: 'IMAGE_NOT_FOUND', message: 'Image not found.' }));
+      return;
+    }
+    response.writeHead(200, {
+      'Content-Type': stored.mimeType,
+      'Content-Length': String(stored.data.length),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+    });
+    response.end(stored.data);
+    return;
   } else if (request.method === 'GET' && url.pathname === '/products/product-1') {
     body = product;
   } else if (request.method === 'GET' && url.pathname === '/pricing/options') {
@@ -291,6 +314,29 @@ const server = createServer(async (request, response) => {
       return true;
     });
     body = { items, page: 1, pageSize: 12, total: items.length, counts };
+  } else if (request.method === 'POST' && url.pathname === '/admin/products/images') {
+    const raw = await readRawBody(request);
+    const form = await new Response(raw, {
+      headers: { 'content-type': request.headers['content-type'] ?? '' },
+    }).formData();
+    const file = form.get('file');
+    const bytes = file && typeof file !== 'string' ? Buffer.from(await file.arrayBuffer()) : Buffer.alloc(0);
+    const isPng = bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isWebp = bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+    const mimeType = isPng ? 'image/png' : isJpeg ? 'image/jpeg' : isWebp ? 'image/webp' : null;
+    if (!bytes.length) {
+      statusCode = 400;
+      body = { code: 'IMAGE_FILE_REQUIRED', message: 'Image file is required.' };
+    } else if (!mimeType) {
+      statusCode = 400;
+      body = { code: 'UNSUPPORTED_IMAGE_TYPE', message: 'Unsupported image type.' };
+    } else {
+      const id = randomUUID();
+      uploadedImages.set(id, { mimeType, data: bytes });
+      statusCode = 201;
+      body = { id, imageUrl: `/products/images/${id}`, mimeType, sizeBytes: bytes.length };
+    }
   } else if (request.method === 'POST' && url.pathname === '/admin/products') {
     const payload = await readJsonBody(request);
     const created = {
