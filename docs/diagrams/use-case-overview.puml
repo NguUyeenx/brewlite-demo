@@ -1,22 +1,24 @@
-@startuml BrewLite_UseCase_Overview
+@startuml
 
 title BrewLite – Use-case tổng quát
 left to right direction
 skinparam packageStyle rectangle
 
 actor "Khách hàng" as Customer
+actor "Nhân viên quầy" as Staff
+actor "Quản trị viên" as Admin
 actor "Cổng thanh toán (Mock)" as PaymentMock
-actor "Nhân viên quầy\n(ngoài MVP)" as Staff
 
 rectangle "BrewLite System" {
-  usecase "UC-01\nXem menu" as UC1
+  usecase "UC-01\nXem menu & tìm kiếm" as UC1
   usecase "UC-02\nXem chi tiết & chọn size/topping" as UC2
   usecase "UC-03\nQuản lý giỏ hàng" as UC3
-  usecase "UC-04\nĐăng ký / Đăng nhập" as UC4
+  usecase "UC-04\nĐăng ký / Đăng nhập (JWT)" as UC4
   usecase "UC-05\nĐặt và thanh toán đơn hàng" as UC5
   usecase "UC-06\nXem xác nhận & lịch sử đơn" as UC6
-  usecase "UC-07\nCập nhật trạng thái đơn\n(mở rộng)" as UC7
-  usecase "UC-08\nÁp khuyến mãi / điểm loyalty\n(mở rộng)" as UC8
+  usecase "UC-07\nXử lý đơn tại quầy\n(PAID→PREPARING→READY→COMPLETED)" as UC7
+  usecase "UC-08\nÁp khuyến mãi / điểm loyalty\n(mở rộng - Could)" as UC8
+  usecase "UC-09\nQuản trị tài khoản,\ntổng quan & thực đơn/tồn kho" as UC9
 }
 
 Customer --> UC1
@@ -25,7 +27,13 @@ Customer --> UC3
 Customer --> UC4
 Customer --> UC5
 Customer --> UC6
+
+Staff --> UC4
 Staff --> UC7
+
+Admin --> UC4
+Admin --> UC7
+Admin --> UC9
 
 UC5 ..> UC4 : <<include>>
 UC5 ..> UC3 : <<include>>

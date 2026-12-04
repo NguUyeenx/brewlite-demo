@@ -1,21 +1,24 @@
-# ADR 002 Xác thực JWT và mật khẩu băm
+# ADR 002 Xác thực JWT, mật khẩu băm và phân quyền RBAC
 
-Trạng thái: Đã chấp nhận và hiện thực ở API; frontend chưa tích hợp.
+Trạng thái: Đã chấp nhận và hiện thực đầy đủ ở cả API và Web.
 
 ## Bối cảnh và lựa chọn
 
-FR-04 yêu cầu đăng ký, đăng nhập, cấp JWT và bảo vệ route đặt đơn; NFR-02 yêu cầu bảo vệ dữ liệu. Session phía server là phương án thông dụng nhưng không thay thế được yêu cầu JWT của bài.
+FR-04 yêu cầu đăng ký, đăng nhập, cấp JWT, bảo vệ route đặt đơn và phân quyền 3 vai trò (`CUSTOMER`, `STAFF`, `ADMIN`); NFR-02 yêu cầu bảo vệ dữ liệu và thu hồi phiên khi tài khoản bị khóa hoặc đổi mật khẩu.
 
 ## Quyết định
 
-API băm mật khẩu bằng bcrypt, không trả hash. JWT chứa định danh người dùng, có hạn dùng, thuật toán xác minh được cấu hình rõ; key lấy từ biến môi trường. Guard xác minh JWT trước nghiệp vụ; service tiếp tục kiểm tra quyền sở hữu đơn/payment. Client không được gửi userId để tự chọn chủ đơn.
-
-API cấp access token JWT có hạn dùng và guard xác minh request; bcrypt băm mật khẩu. Web giữ access token trong `sessionStorage` (theo tab, không tồn tại sau khi đóng tab) và gửi Bearer header. Đây là lựa chọn MVP có rủi ro XSS; production cần CSP/XSS hardening và đánh giá lại cookie HttpOnly/SameSite cùng CSRF trước khi xử lý dữ liệu nhạy cảm.
+1. **Mật khẩu & Tài khoản:** API băm mật khẩu bằng `bcrypt` (cost 12, giới hạn 72 UTF-8 bytes kiểm tra ở cả DTO và UI), không bao giờ trả `passwordHash`. Khi đăng nhập bằng email không tồn tại, service vẫn chạy `bcrypt.hash` giả để giảm chênh lệch thời gian dò tài khoản.
+2. **JWT & Thu hồi phiên tức thì (`sessionVersion`):** Token ký `HS256` chứa `sub` (UUID) và `sessionVersion`. Mỗi request qua `JwtAuthGuard` và `JwtStrategy` đều đối chiếu DB: nếu `isActive === false` hoặc `sessionVersion` khác token, API trả ngay `401 INVALID_ACCESS_TOKEN`. Khi admin khóa tài khoản hoặc đặt lại mật khẩu, `sessionVersion` tự động tăng trong transaction.
+3. **Phân quyền (`RolesGuard`):**
+   - `POST /auth/register` luôn tạo vai trò `CUSTOMER` (bỏ qua mọi cố gắng gửi `role` từ client qua `ValidationPipe` whitelist).
+   - `GET /staff/orders`, `PATCH /staff/orders/:id/status`: yêu cầu `STAFF` hoặc `ADMIN`.
+   - `/admin/overview`, `/admin/users`, `/admin/products`: chỉ cho phép `ADMIN`; admin không thể tự khóa hoặc tự hạ quyền chính mình.
+4. **Lưu trữ token & Security Headers:** Web lưu access token trong `sessionStorage` (cách ly theo tab) và gửi qua header `Authorization: Bearer <token>`. Cả Next.js (`next.config.ts`) và NestJS (`main.ts`) đều bật `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` và `Referrer-Policy` để giảm thiểu rủi ro XSS/clickjacking.
 
 ## Hệ quả và kiểm chứng
 
-JWT đơn giản hóa xác thực request nhưng token bị lộ có thể được dùng tới khi hết hạn; thiết kế thu hồi cần bổ sung nếu nhóm yêu cầu. Lưu token phía JavaScript có rủi ro XSS; cookie cần chính sách SameSite/CSRF phù hợp.
-
-Kiểm thử FR-04: email trùng 409, mật khẩu sai 401, JWT thiếu/sai/hết hạn 401, user không được xem hoặc thanh toán đơn của người khác. HTTPS bắt buộc cho production.
+- Việc đối chiếu DB trên mỗi request được bảo vệ đánh đổi một query nhẹ theo khóa chính `users.id` để đổi lấy khả năng thu hồi phiên ngay lập tức khi khóa nhân viên/đổi mật khẩu — phù hợp quy mô BrewLite.
+- Kiểm thử: unit tests (`auth.service.spec.ts`, `jwt-auth.guard.spec.ts`, `roles.guard.spec.ts`, `accounts.service.spec.ts`), API E2E (`app.e2e-spec.ts`) kiểm tra 401/403/thu hồi phiên ngay sau lock/reset password, và Playwright E2E (`checkout.spec.ts`, `operations.spec.ts`).
 
 Tham chiếu: [SRS](../../requirements/srs.md), [UC-05](../../requirements/uc-checkout-spec.md).

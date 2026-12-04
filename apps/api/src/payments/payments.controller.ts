@@ -29,6 +29,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { OrderStatus } from '../orders/order.entity';
 import { PaymentAttemptStatus, PaymentMethod } from './payment-attempt.entity';
 import { PaymentDetailResponse, PaymentResponse, PaymentsService } from './payments.service';
 
@@ -44,7 +45,7 @@ class PaymentResponseDto {
   @ApiProperty({ nullable: true, example: 'MOCK_DECLINED' }) failureCode: string | null;
   @ApiProperty({ format: 'date-time' }) createdAt: Date;
   @ApiProperty({ format: 'date-time', nullable: true }) completedAt: Date | null;
-  @ApiProperty({ enum: ['PENDING', 'PAID', 'PAYMENT_FAILED', 'CANCELLED'] }) orderStatus: string;
+  @ApiProperty({ enum: OrderStatus }) orderStatus: string;
 }
 
 class PaymentDetailResponseDto extends PaymentResponseDto {

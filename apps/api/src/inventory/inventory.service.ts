@@ -188,6 +188,35 @@ export class InventoryService {
     return expired;
   }
 
+  async cancelUnpaidOrder(userId: string, orderId: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const order = await this.lockOrder(manager, orderId);
+      if (order.userId !== userId) {
+        throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Không tìm thấy đơn hàng.' });
+      }
+      if (order.status === OrderStatus.CANCELLED) return;
+
+      const pending = order.status === OrderStatus.PENDING;
+      if (pending) {
+        const reservation = await this.getLatestReservationInTransaction(manager, orderId);
+        if (reservation.status !== ReservationStatus.HELD) {
+          throw new ConflictException({
+            code: 'PAYMENT_IN_PROGRESS',
+            message: 'Cần kiểm tra kết quả thanh toán trước khi hủy đơn.',
+          });
+        }
+        await this.restoreStock(manager, reservation.id);
+        await manager.getRepository(InventoryReservation).update(reservation.id, { status: ReservationStatus.RELEASED });
+      } else if (order.status !== OrderStatus.PAYMENT_FAILED) {
+        throw new ConflictException({
+          code: 'ORDER_NOT_CANCELLABLE',
+          message: 'Chỉ có thể hủy đơn chưa thanh toán.',
+        });
+      }
+      await manager.getRepository(Order).update(order.id, { status: OrderStatus.CANCELLED });
+    });
+  }
+
   async expireOne(orderId: string, reservationId: string, now: Date): Promise<boolean> {
     return this.dataSource.transaction(async (manager) => {
       const order = await this.lockOrder(manager, orderId);

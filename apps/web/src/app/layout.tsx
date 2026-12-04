@@ -1,15 +1,12 @@
-import type { Metadata } from "next";
-import { Nunito } from "next/font/google"; // Đổi sang font Nunito
-import "./globals.css";
-import ServiceWorkerRegistration from "./service-worker-registration";
-
-const nunito = Nunito({ subsets: ["latin"] });
+import type { Metadata } from 'next';
+import './globals.css';
+import ServiceWorkerRegistration from '@/components/pwa/service-worker-registration';
 
 export const metadata: Metadata = {
-  title: "BrewLite",
-  description: "Ứng dụng đặt cà phê không dùng tiền mặt",
-  applicationName: "BrewLite",
-  manifest: "/manifest.webmanifest",
+  title: 'BrewLite – Đặt cà phê nhận tại quầy',
+  description: 'Ứng dụng đặt cà phê không dùng tiền mặt, tùy chỉnh món và theo dõi tiến độ tại quầy.',
+  applicationName: 'BrewLite',
+  manifest: '/manifest.webmanifest',
 };
 
 export default function RootLayout({
@@ -19,7 +16,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi">
-      <body className={`${nunito.className} bg-[#F8F5F2]`}>
+      <body className="bg-[#f6f4ee] font-[family-name:var(--font-sans)] text-[#18221b] antialiased">
         <ServiceWorkerRegistration />
         {children}
       </body>

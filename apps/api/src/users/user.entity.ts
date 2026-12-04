@@ -6,6 +6,12 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+export enum UserRole {
+  CUSTOMER = 'CUSTOMER',
+  STAFF = 'STAFF',
+  ADMIN = 'ADMIN',
+}
+
 @Entity({ name: 'users' })
 export class User {
   @PrimaryGeneratedColumn('uuid')
@@ -19,6 +25,15 @@ export class User {
 
   @Column({ type: 'varchar', length: 120 })
   fullName: string;
+
+  @Column({ type: 'enum', enum: UserRole, enumName: 'users_role_enum', default: UserRole.CUSTOMER })
+  role: UserRole;
+
+  @Column({ type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ type: 'integer', default: 0 })
+  sessionVersion: number;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

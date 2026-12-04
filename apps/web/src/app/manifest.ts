@@ -2,13 +2,13 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'BrewLite - Dat ca phe',
+    name: 'BrewLite – Đặt cà phê nhận tại quầy',
     short_name: 'BrewLite',
-    description: 'Xem menu va dat ca phe BrewLite.',
+    description: 'Xem thực đơn, tùy chỉnh món và đặt trước nhận tại quầy.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#f8f5f2',
-    theme_color: '#78350f',
+    background_color: '#f6f4ee',
+    theme_color: '#1e4635',
     icons: [
       {
         src: '/icon-192.svg',

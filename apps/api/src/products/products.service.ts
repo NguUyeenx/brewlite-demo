@@ -7,11 +7,11 @@ import { Product } from './product.entity';
 export class ProductsService {
   constructor(
     @InjectRepository(Product)
-    private productsRepository: Repository<Product>,
+    private readonly productsRepository: Repository<Product>,
   ) {}
 
   async findAll(): Promise<Product[]> {
-    return this.productsRepository.find();
+    return this.productsRepository.find({ order: { id: 'ASC' } });
   }
 
   async findById(id: string): Promise<Product> {
@@ -23,18 +23,5 @@ export class ProductsService {
       });
     }
     return product;
-  }
-
-  async create(product: Partial<Product>): Promise<Product> {
-    const newProduct = this.productsRepository.create(product);
-    return this.productsRepository.save(newProduct);
-  }
-    async remove(id: string): Promise<void> {
-    await this.productsRepository.delete(id);
-  }
-
-    async update(id: string, product: Partial<Product>): Promise<Product | null> {
-    await this.productsRepository.update(id, product);
-    return this.productsRepository.findOneBy({ id });
   }
 }

@@ -13,6 +13,7 @@ import { InventoryReservation } from './inventory/inventory-reservation.entity';
 import { InventoryReservationItem } from './inventory/inventory-reservation-item.entity';
 import { PaymentAttempt } from './payments/payment-attempt.entity';
 import { CreatePaymentAttempts1763000000000 } from './database/migrations/1763000000000-create-payment-attempts';
+import { AddRolesAndFulfillment1764000000000 } from './database/migrations/1764000000000-add-roles-and-fulfillment';
 
 for (const envFilePath of getEnvFilePaths()) {
   if (existsSync(envFilePath)) {
@@ -28,6 +29,7 @@ const AppDataSource = new DataSource({
     CreateUsersTable1761000000000,
     CreateOrdersInventory1762000000000,
     CreatePaymentAttempts1763000000000,
+    AddRolesAndFulfillment1764000000000,
   ],
 });
 

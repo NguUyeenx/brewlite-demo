@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
@@ -26,8 +28,9 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { CreateOrderDto, OrderListQueryDto } from './dto/create-order.dto';
-import { Order } from './order.entity';
+import { Order, OrderStatus } from './order.entity';
 import { OrdersService } from './orders.service';
+import { InventoryService } from '../inventory/inventory.service';
 
 class OrderItemResponseDto {
   @ApiProperty({ format: 'uuid' }) id: string;
@@ -50,7 +53,7 @@ class ReservationResponseDto {
 class OrderResponseDto {
   @ApiProperty({ format: 'uuid' }) id: string;
   @ApiProperty({ format: 'uuid' }) userId: string;
-  @ApiProperty({ enum: ['PENDING', 'PAID', 'PAYMENT_FAILED', 'CANCELLED'] }) status: string;
+  @ApiProperty({ enum: OrderStatus }) status: string;
   @ApiProperty({ type: Number, example: 92000 }) totalAmount: number;
   @ApiProperty({ type: [OrderItemResponseDto] }) items: OrderItemResponseDto[];
   @ApiProperty({ type: [ReservationResponseDto] }) reservations: ReservationResponseDto[];
@@ -74,7 +77,20 @@ interface AuthenticatedRequest {
 @UseGuards(JwtAuthGuard)
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly ordersService: OrdersService) {}
+  constructor(
+    private readonly ordersService: OrdersService,
+    private readonly inventory: InventoryService,
+  ) {}
+
+  @Delete(':id')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Cancel an owned order before payment has settled' })
+  cancel(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ): Promise<void> {
+    return this.inventory.cancelUnpaidOrder(request.user.userId, id);
+  }
 
   @Post()
   @ApiOperation({ summary: 'Create an Order and hold Product stock' })
@@ -119,7 +135,7 @@ export class OrdersController {
 }
 
 /** Serialize only fields in the public Order response contract. */
-function toOrderResponse(order: Order) {
+export function toOrderResponse(order: Order) {
   return {
     id: order.id,
     userId: order.userId,

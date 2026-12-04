@@ -38,7 +38,7 @@ describe('ProductsService', () => {
     find.mockResolvedValue(products);
 
     await expect(service.findAll()).resolves.toBe(products);
-    expect(find).toHaveBeenCalledWith();
+    expect(find).toHaveBeenCalledWith({ order: { id: 'ASC' } });
   });
 
   it('queries one product by UUID', async () => {

@@ -1,4 +1,48 @@
-# Triển khai BrewLite trên Vercel và Render
+# Triển khai BrewLite trên Ubuntu Server (Docker Compose + Caddy + Cloudflare Tunnel)
+
+## 1. Kiến trúc triển khai Ubuntu Server 24.04 LTS
+
+| Thành phần | Container / Dịch vụ | Vai trò |
+|---|---|---|
+| Reverse proxy | `proxy` (`caddy:2-alpine`) | Cổng `80`/`443`, định tuyến single-origin: `/` → `web:3000`, `/api/*` → `api:3001` (`handle_path /api/*`) |
+| Frontend | `web` (`apps/web/Dockerfile`) | Next.js 16 standalone, build với `NEXT_PUBLIC_API_URL=/api` |
+| Backend | `api` (`apps/api/Dockerfile`) | NestJS 12 production, kết nối PostgreSQL qua network nội bộ `data` |
+| Cơ sở dữ liệu | `db` (`postgres:15-alpine`) | Chạy trong network `internal: true`, không mở cổng `5432` ra ngoài host, dữ liệu giữ trên volume `postgres_data` |
+| Tunnel công khai (tùy chọn) | `tunnel` (`cloudflare/cloudflared:latest`, profile `tunnel`) | Mở URL HTTPS công khai `https://*.trycloudflare.com` thẳng từ máy ảo Ubuntu cục bộ không cần mua domain hay mở port router |
+
+### Chuẩn bị nhanh trên Ubuntu Server 24.04 LTS
+
+```bash
+# 1. Cài Docker Engine + Compose plugin + tường lửa UFW
+sudo apt-get update && sudo apt-get install -y ca-certificates curl git ufw
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER" && newgrp docker
+sudo ufw allow OpenSSH && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw --force enable
+
+# 2. Tạo .env trên Ubuntu từ mẫu docs/production.env.example
+cp docs/production.env.example .env
+# Sửa POSTGRES_PASSWORD, DATABASE_URL, JWT_SECRET bằng chuỗi sinh từ openssl rand -hex 24 / 32
+
+# 3. Deploy: build image, backup pg_dump, chạy migration + seed, bật web+api+caddy (+ Cloudflare Tunnel)
+bash scripts/deploy-production.sh --tunnel
+
+# 4. Xem link HTTPS công khai từ Cloudflare Tunnel
+docker compose -f docker-compose.prod.yml --profile tunnel logs -f tunnel
+
+# 5. Rollback về image phiên bản trước khi cần
+bash scripts/rollback-production.sh
+```
+
+> Khi triển khai lên VPS có domain thật, đổi `SITE_ADDRESS=brew.yourdomain.com` và `CORS_ORIGIN=https://brew.yourdomain.com` trong `.env` rồi chạy `bash scripts/deploy-production.sh` (không cần `--tunnel`); Caddy tự động cấp chứng chỉ HTTPS Let's Encrypt.
+
+---
+
+## Phụ lục: Ghi chép lịch sử triển khai Vercel + Render
 
 ## Kiến trúc triển khai
 

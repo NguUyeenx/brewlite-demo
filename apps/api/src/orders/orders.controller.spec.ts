@@ -11,6 +11,7 @@ import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { HttpExceptionFilter } from '../common/http-exception.filter';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { InventoryService } from '../inventory/inventory.service';
 
 describe('OrdersController HTTP contract', () => {
   let app: INestApplication;
@@ -22,6 +23,7 @@ describe('OrdersController HTTP contract', () => {
       controllers: [OrdersController],
       providers: [
         { provide: OrdersService, useValue: service },
+        { provide: InventoryService, useValue: {} },
         { provide: JwtStrategy, useValue: { authenticate: jest.fn().mockResolvedValue({ userId: 'current-user', email: 'u@example.com' }) } },
         JwtAuthGuard,
       ],

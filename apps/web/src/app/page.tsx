@@ -1,39 +1,25 @@
 'use client';
 
-import Image from 'next/image';
+import { useRouter } from 'next/navigation';
 import {
   FormEvent,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
-
-interface Product {
-  id: string;
-  name: string;
-  basePrice: number;
-  stock: number;
-  imageUrl: string | null;
-}
-
-interface SizeOption {
-  code: string;
-  name: string;
-  priceAdjustment: number;
-}
-
-interface ToppingOption {
-  id: string;
-  name: string;
-  priceAdjustment: number;
-}
-
-interface PricingOptions {
-  currency: 'VND';
-  sizes: SizeOption[];
-  toppings: ToppingOption[];
-}
+import { ApiError, apiRequest, errorMessage, formatPrice } from '@/lib/api';
+import { readToken, saveSession, saveToken, useAccount } from '@/lib/session';
+import type { Account } from '@/lib/session';
+import { AccountSettingsDialog } from '@/components/account/account-settings-dialog';
+import { CheckoutPanel, readCheckout, saveCheckout, useCheckout } from '@/components/storefront/checkout-panel';
+import type { CheckoutDraft, CheckoutFeedback, Order, PaymentMethod, PaymentResult } from '@/components/storefront/checkout-panel';
+import { ProductDialog, ProductPhoto, ShopHeader, ShopMenu } from '@/components/storefront/storefront-view';
+import type { PricingOptions, Product } from '@/components/storefront/storefront-view';
+import { CustomerOrders, Receipt } from '@/components/storefront/customer-orders';
+import type { OrderPage } from '@/components/storefront/customer-orders';
+import '@/components/storefront/storefront.css';
 
 interface CartLine {
   productId: string;
@@ -46,64 +32,27 @@ interface CartLine {
 
 interface AuthResponse {
   accessToken: string;
-  user: { id: string; fullName: string; email: string };
+  user: Account;
 }
 
-interface Order {
-  id: string;
-  status: string;
-  totalAmount: number;
-  items: Array<{
-    id: string;
-    productName: string;
-    quantity: number;
-    unitPrice: number;
-    lineTotal: number;
-    sizeSnapshot: { name: string };
-    toppingsSnapshot: Array<{ name: string }>;
-  }>;
-  createdAt: string;
-}
-
-interface OrderPage {
-  items: Order[];
-  page: number;
-  pageSize: number;
-  total: number;
-}
-
-interface PaymentResult {
-  paymentAttemptId: string;
-  orderId: string;
-  status: 'PROCESSING' | 'SUCCESS' | 'FAILED' | 'UNKNOWN';
-  amount: number;
-  orderStatus: string;
-}
-
-type View = 'menu' | 'cart' | 'auth' | 'history' | 'confirmation';
-
-const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
-const productionApiUrl = 'https://brew-lite2-backend.onrender.com';
-const usesLocalProductionApi =
-  process.env.NODE_ENV === 'production' &&
-  /^https?:\/\/(localhost|127\.0\.0\.1):3001(?:\/|$)/i.test(
-    configuredApiUrl ?? '',
-  );
-const API_URL =
-  configuredApiUrl && !usesLocalProductionApi
-    ? configuredApiUrl
-    : process.env.NODE_ENV === 'production'
-      ? productionApiUrl
-      : 'http://localhost:3001';
-const CART_STORAGE_KEY = 'brewlite-cart-v1';
-const TOKEN_STORAGE_KEY = 'brewlite-access-token';
+type View = 'menu' | 'cart' | 'checkout' | 'auth' | 'history' | 'confirmation';
+const GUEST_CART_KEY = 'brewlite-cart-v1';
+const ACTIVE_ORDER_STATUSES = new Set(['PENDING', 'PAID', 'PREPARING', 'READY']);
 const cartListeners = new Set<() => void>();
-const tokenListeners = new Set<() => void>();
+const temporaryCarts = new Map<string, string>();
 
-function getCartSnapshot(): string {
-  return typeof window === 'undefined'
-    ? '[]'
-    : (localStorage.getItem(CART_STORAGE_KEY) ?? '[]');
+function accountCartKey(accountId: string) {
+  return `brewlite-cart-${accountId}`;
+}
+
+function getCartSnapshot(key: string): string {
+  const temporary = temporaryCarts.get(key);
+  if (temporary !== undefined) return temporary;
+  try {
+    return localStorage.getItem(key) ?? '[]';
+  } catch {
+    return '[]';
+  }
 }
 
 function getServerCartSnapshot(): string {
@@ -119,37 +68,15 @@ function subscribeToCart(listener: () => void): () => void {
   };
 }
 
-function saveCart(cart: CartLine[]) {
-  localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
-  cartListeners.forEach((listener) => listener());
-}
-
-function getTokenSnapshot(): string | null {
-  return typeof window === 'undefined'
-    ? null
-    : sessionStorage.getItem(TOKEN_STORAGE_KEY);
-}
-
-function getServerTokenSnapshot(): null {
-  return null;
-}
-
-function subscribeToToken(listener: () => void): () => void {
-  tokenListeners.add(listener);
-  window.addEventListener('storage', listener);
-  return () => {
-    tokenListeners.delete(listener);
-    window.removeEventListener('storage', listener);
-  };
-}
-
-function saveToken(token: string | null) {
-  if (token) {
-    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } else {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+function saveCart(key: string, cart: CartLine[]) {
+  const snapshot = JSON.stringify(cart);
+  try {
+    localStorage.setItem(key, snapshot);
+    temporaryCarts.delete(key);
+  } catch {
+    temporaryCarts.set(key, snapshot);
   }
-  tokenListeners.forEach((listener) => listener());
+  cartListeners.forEach((listener) => listener());
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,55 +109,44 @@ function isCartLine(value: unknown): value is CartLine {
   );
 }
 
-async function apiRequest<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init.headers,
-    },
-  });
-  const body: unknown = await response.json();
+function sameVariant(a: CartLine, b: CartLine) {
+  return a.productId === b.productId && a.sizeCode === b.sizeCode && a.toppingIds.join(',') === b.toppingIds.join(',');
+}
 
-  if (!response.ok) {
-    const message = isRecord(body) ? body.message : undefined;
-    throw new Error(
-      typeof message === 'string'
-        ? message
-        : Array.isArray(message)
-          ? message.join(', ')
-          : `Yêu cầu thất bại (HTTP ${response.status}).`,
-    );
+function adoptGuestCart(accountId: string) {
+  const guestSnapshot = getCartSnapshot(GUEST_CART_KEY);
+  const accountKey = accountCartKey(accountId);
+  try {
+    const guest: unknown = JSON.parse(guestSnapshot);
+    const saved: unknown = JSON.parse(getCartSnapshot(accountKey));
+    if (!Array.isArray(guest) || !guest.length || !guest.every(isCartLine) ||
+        !Array.isArray(saved) || !saved.every(isCartLine) ||
+        readCheckout(accountId)) return;
+    const combined = [...saved];
+    for (const line of guest) {
+      const existing = combined.findIndex((candidate) => sameVariant(line, candidate));
+      if (existing >= 0) combined[existing] = { ...combined[existing], quantity: combined[existing].quantity + line.quantity };
+      else combined.push(line);
+    }
+    saveCart(accountKey, combined);
+    saveCart(GUEST_CART_KEY, []);
+  } catch {
+    // Leave either saved cart available for recovery.
   }
-
-  return body as T;
-}
-
-function formatPrice(amount: number): string {
-  return `${amount.toLocaleString('vi-VN')} đ`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Đã xảy ra lỗi không xác định.';
 }
 
 export default function Home() {
+  const router = useRouter();
   const [products, setProducts] = useState<Product[]>([]);
   const [pricing, setPricing] = useState<PricingOptions | null>(null);
+  const { token, account, loading: checkingAccount, error: accountError } = useAccount();
+  const cartKey = account?.role === 'CUSTOMER' ? accountCartKey(account.id) : GUEST_CART_KEY;
   const cartSnapshot = useSyncExternalStore(
     subscribeToCart,
-    getCartSnapshot,
+    () => getCartSnapshot(cartKey),
     getServerCartSnapshot,
   );
-  const token = useSyncExternalStore(
-    subscribeToToken,
-    getTokenSnapshot,
-    getServerTokenSnapshot,
-  );
+  const draft = useCheckout(account?.id);
   const cartState = useMemo(() => {
     try {
       const parsed: unknown = JSON.parse(cartSnapshot);
@@ -245,100 +161,118 @@ export default function Home() {
   const cart = cartState.items;
   const [view, setView] = useState<View>('menu');
   const [menuLoading, setMenuLoading] = useState(true);
+  const [catalogReady, setCatalogReady] = useState(false);
+  const [menuRevision, setMenuRevision] = useState(0);
   const [menuError, setMenuError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [cartAdded, setCartAdded] = useState<{ quantity: number; name: string } | null>(null);
+  const [cancelNotice, setCancelNotice] = useState(false);
+  const [productIssue, setProductIssue] = useState<{ id: string; message: string; resume?: boolean } | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [selectedSize, setSelectedSize] = useState('M');
-  const [selectedToppings, setSelectedToppings] = useState<string[]>([]);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false);
+  const [loadingProduct, setLoadingProduct] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authDestination, setAuthDestination] = useState<'menu' | 'checkout' | 'history'>('menu');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const authErrorRef = useRef<HTMLParagraphElement>(null);
   const [history, setHistory] = useState<OrderPage | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<'CARD' | 'WALLET'>(
-    'WALLET',
-  );
-  const [orderId, setOrderId] = useState<string | null>(null);
-  const [orderKey, setOrderKey] = useState<string | null>(null);
-  const [paymentKey, setPaymentKey] = useState<string | null>(null);
-  const [paymentResult, setPaymentResult] = useState<PaymentResult | null>(
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const historyRequest = useRef<AbortController | undefined>(undefined);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('WALLET');
+  const [paymentResult, setPaymentResult] = useState<(PaymentResult & { method: PaymentMethod; items?: Order['items'] }) | null>(
     null,
   );
   const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutFeedback, setCheckoutFeedback] = useState<CheckoutFeedback | null>(null);
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      apiRequest<unknown>('/products'),
-      apiRequest<PricingOptions>('/pricing/options'),
-    ])
-      .then(([productResponse, pricingResponse]) => {
-        if (!Array.isArray(productResponse) || !productResponse.every(isProduct)) {
-          throw new Error('API trả về danh sách sản phẩm không hợp lệ.');
-        }
-        if (
-          !Array.isArray(pricingResponse.sizes) ||
-          !Array.isArray(pricingResponse.toppings)
-        ) {
-          throw new Error('API trả về cấu hình giá không hợp lệ.');
-        }
-        if (active) {
-          setProducts(productResponse);
-          setPricing(pricingResponse);
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setMenuError(errorMessage(error));
-      })
-      .finally(() => {
-        if (active) setMenuLoading(false);
-      });
+    const request = new AbortController();
+    const options = { signal: request.signal };
+    Promise.allSettled([
+      apiRequest<unknown>('/products', options),
+      apiRequest<PricingOptions>('/pricing/options', options),
+    ]).then(([catalog, prices]) => {
+      if (request.signal.aborted) return;
+      const hasCatalog = catalog.status === 'fulfilled' && Array.isArray(catalog.value) && catalog.value.every(isProduct);
+      const hasPrices = prices.status === 'fulfilled' && Array.isArray(prices.value?.sizes) && Array.isArray(prices.value?.toppings);
+      if (hasCatalog) setProducts(catalog.value as Product[]);
+      setCatalogReady(hasCatalog);
+      setPricing(hasPrices ? prices.value : null);
+      setMenuError(!hasCatalog ? 'Chưa tải được thực đơn.' : !hasPrices ? 'Chưa tải được giá size và topping. Bạn vẫn có thể xem thực đơn.' : null);
+      setMenuLoading(false);
+    });
+    return () => request.abort();
+  }, [menuRevision]);
 
-    return () => {
-      active = false;
-    };
-  }, []);
+  const hasActiveOrders = Boolean(history?.items.some((item) => ACTIVE_ORDER_STATUSES.has(item.status)));
+  useEffect(() => {
+    if (view !== 'history' || !token || !hasActiveOrders) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const request = new AbortController();
+      apiRequest<OrderPage>(`/orders/me?page=${historyPage}&pageSize=10`, { signal: request.signal }, token)
+        .then((result) => {
+          if (!request.signal.aborted && readToken() === token) setHistory(result);
+        })
+        .catch(() => {
+          // Preserve visible list during silent background polls.
+        });
+    }, 6_000);
+    return () => window.clearInterval(timer);
+  }, [view, token, hasActiveOrders, historyPage]);
+
+  useEffect(() => () => historyRequest.current?.abort(), []);
+  useEffect(() => { window.scrollTo(0, 0); }, [view]);
+  useEffect(() => {
+    if (view === 'auth' && authError) authErrorRef.current?.focus();
+  }, [view, authError]);
 
   const cartCount = cart.reduce((total, line) => total + line.quantity, 0);
+  const stockInCart = new Map<string, number>();
+  for (const line of cart) stockInCart.set(line.productId, (stockInCart.get(line.productId) ?? 0) + line.quantity);
+  const remainingStock = (product: Product) => Math.max(0, product.stock - (stockInCart.get(product.id) ?? 0));
+  const cartStockIssue = catalogReady && !draft && cart.some(({ productId }) => {
+    const product = products.find(({ id }) => id === productId);
+    return !product || (stockInCart.get(productId) ?? 0) > product.stock;
+  });
 
-  const cartTotal = useMemo(() => {
-    if (!pricing) return 0;
-    return cart.reduce((total, line) => {
-      const sizeAdjustment =
-        pricing.sizes.find((size) => size.code === line.sizeCode)
-          ?.priceAdjustment ?? 0;
-      const toppingAdjustment = line.toppingIds.reduce(
-        (sum, id) =>
-          sum +
-          (pricing.toppings.find((topping) => topping.id === id)
-            ?.priceAdjustment ?? 0),
-        0,
-      );
-      return (
-        total +
-        (line.basePrice + sizeAdjustment + toppingAdjustment) * line.quantity
-      );
-    }, 0);
-  }, [cart, pricing]);
+  const checkoutItems = cart.map((line) => {
+    const size = pricing?.sizes.find(({ code }) => code === line.sizeCode);
+    const toppings = pricing?.toppings.filter(({ id }) => line.toppingIds.includes(id)) ?? [];
+    const unitPrice = line.basePrice + (size?.priceAdjustment ?? 0) +
+      toppings.reduce((total, topping) => total + topping.priceAdjustment, 0);
+    return {
+      key: `${line.productId}-${line.sizeCode}-${line.toppingIds.join('-')}`,
+      name: line.productName, quantity: line.quantity,
+      detail: [size?.name ?? line.sizeCode, ...toppings.map(({ name }) => name)].join(' · '),
+      amount: line.quantity * unitPrice,
+    };
+  });
+  const cartTotal = checkoutItems.reduce((total, item) => total + item.amount, 0);
 
   function updateCart(nextCart: CartLine[]) {
-    saveCart(nextCart);
-    setOrderKey(null);
+    if (draft || checkoutLoading || checkingAccount || (token && !account)) return;
+    saveCart(cartKey, nextCart);
+  }
+
+  function retryMenu() {
+    setMenuLoading(true);
+    setMenuRevision((value) => value + 1);
   }
 
   async function openProduct(product: Product) {
-    if (orderId) {
-      setActionError('Hoàn tất hoặc bắt đầu lại đơn hiện tại trước khi sửa giỏ.');
+    if (loadingProduct || checkingAccount) return;
+    if (draft) {
+      setProductIssue({ id: product.id, message: 'Bạn có một đơn đang thanh toán.', resume: true });
       return;
     }
-    setActionError(null);
-    setDetailLoading(true);
-    setSelectedSize(pricing?.sizes[0]?.code ?? 'M');
-    setSelectedToppings([]);
+    setProductIssue(null);
+    setLoadingProduct(product.id);
     try {
       const detail = await apiRequest<unknown>(
         `/products/${encodeURIComponent(product.id)}`,
@@ -346,48 +280,43 @@ export default function Home() {
       if (!isProduct(detail)) {
         throw new Error('API trả về chi tiết sản phẩm không hợp lệ.');
       }
+      setProducts((current) => current.map((item) => item.id === detail.id ? detail : item));
       setSelectedProduct(detail);
-    } catch (error) {
-      setActionError(`Không thể tải chi tiết sản phẩm: ${errorMessage(error)}`);
+    } catch {
+      setProductIssue({ id: product.id, message: 'Chưa tải được chi tiết món. Hãy thử lại.' });
     } finally {
-      setDetailLoading(false);
+      setLoadingProduct(null);
     }
   }
 
-  function addToCart() {
-    if (!selectedProduct) return;
-    const toppingIds = [...selectedToppings].sort();
-    const existing = cart.find(
-      (line) =>
-        line.productId === selectedProduct.id &&
-        line.sizeCode === selectedSize &&
-        line.toppingIds.join(',') === toppingIds.join(','),
-    );
+  function addToCart({ sizeCode, toppingIds, quantity }: { sizeCode: string; toppingIds: string[]; quantity: number }) {
+    if (!selectedProduct || draft || checkingAccount || (token && !account) || quantity > remainingStock(selectedProduct)) return;
+    const newLine: CartLine = {
+      productId: selectedProduct.id,
+      productName: selectedProduct.name,
+      basePrice: selectedProduct.basePrice,
+      sizeCode,
+      toppingIds: [...toppingIds].sort(),
+      quantity,
+    };
+    const existing = cart.find((line) => sameVariant(line, newLine));
     updateCart(
       existing
         ? cart.map((line) =>
             line === existing
-              ? { ...line, quantity: line.quantity + 1 }
+              ? { ...line, quantity: line.quantity + quantity }
               : line,
           )
-        : [
-            ...cart,
-            {
-              productId: selectedProduct.id,
-              productName: selectedProduct.name,
-              basePrice: selectedProduct.basePrice,
-              sizeCode: selectedSize,
-              toppingIds,
-              quantity: 1,
-            },
-          ],
+        : [...cart, newLine],
     );
     setSelectedProduct(null);
-    setNotice(`${selectedProduct.name} đã được thêm vào giỏ.`);
+    setCartAdded({ quantity, name: selectedProduct.name });
     setView('menu');
   }
 
   function changeQuantity(index: number, amount: number) {
+    const product = products.find(({ id }) => id === cart[index]?.productId);
+    if (amount > 0 && (!product || remainingStock(product) < amount)) return;
     const nextCart = cart
       .map((line, lineIndex) =>
         lineIndex === index
@@ -401,7 +330,7 @@ export default function Home() {
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setAuthLoading(true);
-    setActionError(null);
+    setAuthError(null);
     try {
       const endpoint =
         authMode === 'register' ? '/auth/register' : '/auth/login';
@@ -416,686 +345,362 @@ export default function Home() {
       if (!response.accessToken || !response.user?.email) {
         throw new Error('API không trả về thông tin đăng nhập hợp lệ.');
       }
-      saveToken(response.accessToken);
+      if (response.user.role === 'CUSTOMER') adoptGuestCart(response.user.id);
+      saveSession(response.accessToken, response.user);
       setPassword('');
-      setNotice(`Xin chào ${response.user.fullName}.`);
-      setView('cart');
+      if (response.user.role === 'ADMIN' || response.user.role === 'STAFF') {
+        router.push(response.user.role === 'ADMIN' ? '/admin' : '/staff');
+      } else if (authDestination === 'history') {
+        void showHistory(1, response.accessToken);
+      } else {
+        setView(authDestination);
+      }
     } catch (error) {
-      setActionError(errorMessage(error));
+      setAuthError(errorMessage(error));
     } finally {
       setAuthLoading(false);
     }
   }
 
   function signOut() {
+    historyRequest.current?.abort();
     saveToken(null);
     setHistory(null);
-    setOrderId(null);
-    setOrderKey(null);
-    setPaymentKey(null);
     setPaymentResult(null);
-    setNotice('Bạn đã đăng xuất.');
+    setPassword('');
+    setCartAdded(null);
+    setCancelNotice(false);
+    setCheckoutFeedback(null);
     setView('menu');
   }
 
-  async function showHistory() {
-    if (!token) {
-      setNotice('Đăng nhập để xem lịch sử đơn hàng.');
-      setView('auth');
+  async function showHistory(page = 1, accessToken = token) {
+    if (!accessToken) {
+      openAuth('history');
       return;
     }
+    historyRequest.current?.abort();
+    const request = new AbortController();
+    historyRequest.current = request;
+    setHistoryPage(page);
     setHistoryLoading(true);
-    setActionError(null);
+    setHistoryError(null);
+    setCartAdded(null);
     setView('history');
     try {
-      setHistory(
-        await apiRequest<OrderPage>('/orders/me?page=1&pageSize=20', {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-      );
+      const result = await apiRequest<OrderPage>(`/orders/me?page=${page}&pageSize=10`, { signal: request.signal }, accessToken);
+      if (!request.signal.aborted && readToken() === accessToken) setHistory(result);
     } catch (error) {
-      setActionError(`Không thể tải lịch sử đơn: ${errorMessage(error)}`);
+      if (!request.signal.aborted && readToken() === accessToken) {
+        if (error instanceof ApiError && error.status === 401) handleActionError(error, 'history');
+        else setHistoryError(errorMessage(error));
+      }
     } finally {
-      setHistoryLoading(false);
+      if (!request.signal.aborted) setHistoryLoading(false);
     }
   }
 
-  async function checkout() {
+  function openAuth(destination: 'menu' | 'checkout' | 'history') {
+    setAuthError(null);
+    setCartAdded(null);
+    setAuthDestination(destination);
+    setAuthMode('login');
+    setView('auth');
+  }
+
+  function navigate(destination: 'menu' | 'cart') {
+    setCartAdded(null);
+    setCancelNotice(false);
+    setProductIssue(null);
+    setView(destination);
+  }
+
+  function openCheckout() {
+    setCartAdded(null);
+    setCancelNotice(false);
+    setCheckoutFeedback(null);
     if (!token) {
-      setNotice('Đăng nhập để tiếp tục đặt hàng.');
-      setView('auth');
+      openAuth('checkout');
       return;
     }
-    if (!cart.length) {
-      setActionError('Giỏ hàng đang trống.');
-      return;
-    }
+    setView('checkout');
+  }
 
+  function handleActionError(error: unknown, destination: 'checkout' | 'history') {
+    if (error instanceof ApiError && error.status === 401) {
+      saveToken(null);
+      openAuth(destination);
+      setAuthError('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.');
+    } else {
+      setCheckoutFeedback({ tone: 'error', message: errorMessage(error) });
+    }
+  }
+
+  function choosePayment(method: PaymentMethod) {
+    setPaymentMethod(method);
+    setCheckoutFeedback(null);
+    if (account && draft) {
+      try {
+        saveCheckout(account.id, { ...draft, method });
+      } catch (error) {
+        handleActionError(error, 'checkout');
+      }
+    }
+  }
+
+  async function reviewOrder() {
+    if (!token || !account || (!cart.length && !draft) || cartStockIssue) return;
+    const attempt: CheckoutDraft = draft ?? {
+      orderKey: crypto.randomUUID(),
+      cartSnapshot,
+      method: paymentMethod,
+    };
     setCheckoutLoading(true);
-    setActionError(null);
+    setCheckoutFeedback(null);
     try {
-      let activeOrderId = orderId;
-      if (!activeOrderId) {
-        const activeOrderKey = orderKey ?? crypto.randomUUID();
-        setOrderKey(activeOrderKey);
-        const order = await apiRequest<Order>('/orders', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Idempotency-Key': activeOrderKey,
-          },
-          body: JSON.stringify({
-            items: cart.map(({ productId, quantity, sizeCode, toppingIds }) => ({
-              productId,
-              quantity,
-              sizeCode,
-              toppingIds,
-            })),
-          }),
-        });
-        activeOrderId = order.id;
-        setOrderId(order.id);
-      }
-
-      const activePaymentKey = paymentKey ?? crypto.randomUUID();
-      setPaymentKey(activePaymentKey);
-      const payment = await apiRequest<PaymentResult>('/payments', {
+      saveCheckout(account.id, attempt);
+      const snapshot: CartLine[] = JSON.parse(attempt.cartSnapshot);
+      const order = await apiRequest<Order>('/orders', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Idempotency-Key': activePaymentKey,
-        },
-        body: JSON.stringify({ orderId: activeOrderId, method: paymentMethod }),
-      });
-      setPaymentResult(payment);
-
-      if (payment.status === 'SUCCESS') {
-        updateCart([]);
-        setOrderId(null);
-        setOrderKey(null);
-        setPaymentKey(null);
-        setView('confirmation');
-        setNotice('Thanh toán thành công.');
-      } else if (payment.status === 'FAILED') {
-        setPaymentKey(null);
-        setActionError(
-          'Thanh toán bị từ chối. Giỏ hàng được giữ lại; bạn có thể thử lại bằng một lần thanh toán mới.',
-        );
-      } else {
-        setActionError(
-          'Chưa xác định được kết quả thanh toán. Giữ nguyên mã yêu cầu và kiểm tra lại để tránh tạo giao dịch trùng.',
-        );
-      }
+        headers: { 'Idempotency-Key': attempt.orderKey },
+        body: JSON.stringify({
+          items: snapshot.map(({ productId, quantity, sizeCode, toppingIds }) => ({
+            productId, quantity, sizeCode, toppingIds,
+          })),
+        }),
+      }, token);
+      saveCheckout(account.id, { ...attempt, order });
     } catch (error) {
-      setActionError(errorMessage(error));
+      if (error instanceof ApiError && [400, 404, 409].includes(error.status) &&
+        error.code !== 'IDEMPOTENCY_KEY_REUSED' && error.code !== 'SESSION_STORAGE_UNAVAILABLE') {
+        saveCheckout(account.id, null);
+      }
+      handleActionError(error, 'checkout');
+      if (error instanceof ApiError && error.code === 'OUT_OF_STOCK') retryMenu();
     } finally {
       setCheckoutLoading(false);
     }
   }
 
-  const statusLabel: Record<string, string> = {
-    PENDING: 'Chờ thanh toán',
-    PAID: 'Đã thanh toán',
-    PAYMENT_FAILED: 'Thanh toán thất bại',
-    CANCELLED: 'Đã hủy',
-  };
+  async function payOrder() {
+    if (!token || !account || !draft?.order) return;
+    const orderId = draft.order.id;
+    const paidItems = draft.order.items;
+    const attempt = { ...draft, paymentKey: draft.paymentKey ?? crypto.randomUUID() };
+    setCheckoutLoading(true);
+    setCheckoutFeedback(null);
+    try {
+      saveCheckout(account.id, attempt);
+      const payment = await apiRequest<PaymentResult>('/payments', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': attempt.paymentKey },
+        body: JSON.stringify({ orderId, method: attempt.method }),
+      }, token);
+
+      if (payment.status === 'SUCCESS') {
+        // A second tab may have changed the cart while this order was being paid.
+        if (getCartSnapshot(cartKey) === attempt.cartSnapshot) saveCart(cartKey, []);
+        saveCheckout(account.id, null);
+        setPaymentResult({ ...payment, method: attempt.method, items: paidItems });
+        retryMenu();
+        setView('confirmation');
+      } else if (payment.status === 'FAILED') {
+        saveCheckout(account.id, { ...draft, paymentKey: undefined });
+        setCheckoutFeedback({
+          tone: 'error',
+          message: 'Thanh toán thất bại. Bạn có thể thử lại hoặc chọn phương thức khác.',
+        });
+      }
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : undefined;
+      if (code === 'RESERVATION_EXPIRED' || code === 'OUT_OF_STOCK') {
+        saveCheckout(account.id, { ...attempt, blocked: code === 'RESERVATION_EXPIRED' ? 'expired' : 'stock' });
+        if (code === 'OUT_OF_STOCK') retryMenu();
+      } else if (code === 'ORDER_NOT_PAYABLE' || code === 'ORDER_NOT_RETRYABLE' ||
+        (code === 'PAYMENT_IN_PROGRESS' && !draft.paymentKey) || code === 'IDEMPOTENCY_KEY_REUSED') {
+        saveCheckout(account.id, { ...attempt, blocked: 'orderChanged' });
+      } else if (error instanceof ApiError && (error.status === 401 || code === 'SESSION_STORAGE_UNAVAILABLE')) {
+        handleActionError(error, 'checkout');
+      }
+      // A missing response or a pending result keeps the same key and the same check action.
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
+
+  async function checkOrder() {
+    if (!token || !account || !draft?.order) return;
+    setCheckoutLoading(true);
+    setCheckoutFeedback(null);
+    try {
+      const latest = await apiRequest<Order>(`/orders/${draft.order.id}`, {}, token);
+      if (latest.status === 'PAYMENT_FAILED') {
+        saveCheckout(account.id, { ...draft, order: latest, paymentKey: undefined, blocked: undefined });
+        setCheckoutFeedback({ tone: 'error', message: 'Thanh toán thất bại. Bạn có thể thử lại hoặc chọn phương thức khác.' });
+        return;
+      }
+      if (latest.status === 'PENDING') {
+        setCheckoutFeedback({ tone: 'pending', message: 'Đơn vẫn đang chờ kết quả. Hãy kiểm tra lại sau.' });
+        return;
+      }
+      if (['PAID', 'PREPARING', 'READY', 'COMPLETED'].includes(latest.status) && getCartSnapshot(cartKey) === draft.cartSnapshot) {
+        saveCart(cartKey, []);
+      }
+      saveCheckout(account.id, null);
+      await showHistory();
+    } catch (error) {
+      handleActionError(error, 'checkout');
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
+
+  async function cancelOrder() {
+    if (!token || !account || !draft?.order) return;
+    setCheckoutLoading(true);
+    setCheckoutFeedback(null);
+    try {
+      await apiRequest(`/orders/${draft.order.id}`, { method: 'DELETE' }, token);
+      saveCheckout(account.id, null);
+      retryMenu();
+      setView('cart');
+      setCancelNotice(true);
+    } catch (error) {
+      handleActionError(error, 'checkout');
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
 
   return (
-    <main className="min-h-screen bg-[#f8f5f2] px-4 pb-12 text-stone-800">
-      <div className="mx-auto max-w-5xl">
-        <header className="flex flex-col gap-5 py-7 sm:flex-row sm:items-center sm:justify-between">
-          <button
-            className="flex items-center gap-3 text-left"
-            onClick={() => setView('menu')}
-            aria-label="Về menu BrewLite"
-          >
-            <span className="rounded-full bg-amber-100 p-3 text-2xl">☕</span>
-            <span>
-              <span className="block text-2xl font-extrabold tracking-tight">
-                BrewLite
-              </span>
-              <span className="block text-sm text-stone-500">
-                Cà phê yêu thích, đặt trước vài chạm
-              </span>
-            </span>
-          </button>
-          <nav className="flex flex-wrap gap-2" aria-label="Điều hướng chính">
-            <button
-              className="rounded-full border border-stone-200 bg-white px-4 py-2 text-sm font-semibold"
-              onClick={() => setView('menu')}
-            >
-              Menu
-            </button>
-            <button
-              className="rounded-full border border-stone-200 bg-white px-4 py-2 text-sm font-semibold"
-              onClick={() => setView('cart')}
-            >
-              Giỏ hàng ({cartCount})
-            </button>
-            <button
-              className="rounded-full border border-stone-200 bg-white px-4 py-2 text-sm font-semibold"
-              onClick={showHistory}
-            >
-              Đơn hàng
-            </button>
-            {token ? (
-                <button
-                  className="rounded-full border border-stone-200 bg-white px-4 py-2 text-sm font-semibold"
-                  onClick={signOut}
-                >
-                  Đăng xuất
-                </button>
-              ) : (
-                <button
-                  className="rounded-full bg-amber-700 px-4 py-2 text-sm font-semibold text-white"
-                  onClick={() => setView('auth')}
-                >
-                  Đăng nhập
-                </button>
-              )}
-          </nav>
-        </header>
-
-        {notice && (
-          <p
-            className="mb-4 rounded-xl bg-green-50 p-3 text-sm text-green-800"
-            role="status"
-          >
-            {notice}
-            <button
-              className="ml-3 font-bold underline"
-              onClick={() => setNotice(null)}
-            >
-              Đóng
-            </button>
-          </p>
+    <div className="shop-root">
+      <ShopHeader
+        view={view} account={account} signedIn={Boolean(token)} cartCount={cartCount} busy={checkoutLoading}
+        openMenu={() => navigate('menu')} openCart={() => navigate('cart')}
+        openOrders={() => void showHistory()} openAuth={() => openAuth('menu')}
+        openAccount={() => setAccountDialogOpen(true)} signOut={signOut}
+        cartAdded={cartAdded} dismissCartAdded={() => setCartAdded(null)}
+      />
+      <main className="shop-shell shop-main">
+        {accountError && <p role="alert" className="shop-feedback shop-feedback-error">{accountError}</p>}
+        {draft && view !== 'checkout' && (
+          <div className="shop-feedback shop-feedback-pending">
+            <span><strong>Đơn đang xử lý.</strong> Mở lại để tiếp tục từ bước đã lưu.</span>
+            <button className="shop-button shop-button-light" type="button" disabled={checkoutLoading} onClick={openCheckout}>Tiếp tục thanh toán</button>
+          </div>
         )}
-        {actionError && (
-          <p
-            className="mb-4 rounded-xl bg-red-50 p-3 text-sm text-red-800"
-            role="alert"
-          >
-            {actionError}
-          </p>
-        )}
-
-        {view === 'menu' && (
-          <section aria-labelledby="menu-heading">
-            <div className="mb-6 rounded-3xl bg-amber-900 px-6 py-8 text-white sm:px-10">
-              <p className="mb-2 text-sm font-bold uppercase tracking-widest text-amber-200">
-                Pha mới mỗi ngày
-              </p>
-              <h1 id="menu-heading" className="text-3xl font-extrabold sm:text-4xl">
-                Một ly ngon, theo cách của bạn.
-              </h1>
-              <p className="mt-3 max-w-xl text-sm text-amber-100">
-                Chọn size, thêm topping và thanh toán mô phỏng an toàn ngay trên
-                điện thoại.
-              </p>
-            </div>
-            {menuLoading ? (
-              <p className="py-16 text-center" role="status">
-                Đang tải menu…
-              </p>
-            ) : menuError ? (
-              <div className="rounded-2xl bg-red-50 p-6 text-center text-red-800">
-                <p>{menuError}</p>
-                <button
-                  className="mt-3 rounded-lg bg-red-700 px-4 py-2 text-white"
-                  onClick={() => window.location.reload()}
-                >
-                  Thử tải lại
-                </button>
-              </div>
-            ) : products.length === 0 ? (
-              <p className="rounded-2xl bg-white p-8 text-center text-stone-500">
-                Menu hiện đang trống.
-              </p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {products.map((product) => (
-                  <article
-                    key={product.id}
-                    className="overflow-hidden rounded-2xl border border-stone-100 bg-white shadow-sm"
-                  >
-                    <div className="relative h-44 bg-amber-50">
-                      {product.imageUrl && (
-                        <Image
-                          src={product.imageUrl}
-                          alt={product.name}
-                          fill
-                          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-                          className="object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <h2 className="font-bold">{product.name}</h2>
-                          <p className="mt-1 font-extrabold text-amber-700">
-                            {formatPrice(product.basePrice)}
-                          </p>
-                        </div>
-                        <span
-                          className={`rounded-full px-2.5 py-1 text-xs font-bold ${
-                            product.stock > 0
-                              ? 'bg-green-50 text-green-700'
-                              : 'bg-red-50 text-red-700'
-                          }`}
-                        >
-                          {product.stock > 0 ? `Còn ${product.stock}` : 'Hết hàng'}
-                        </span>
-                      </div>
-                      <button
-                        className="mt-4 w-full rounded-xl bg-amber-700 px-4 py-2.5 font-bold text-white disabled:cursor-not-allowed disabled:bg-stone-300"
-                        disabled={product.stock <= 0 || !pricing}
-                        onClick={() => void openProduct(product)}
-                      >
-                        Tùy chỉnh món
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
+        {view === 'menu' && <ShopMenu products={products} loading={menuLoading} error={menuError}
+          pricingReady={Boolean(pricing) && !checkingAccount && (!token || Boolean(account))} remainingStock={remainingStock}
+          openProduct={(product) => void openProduct(product)} retry={retryMenu}
+          loadingProduct={loadingProduct} productIssue={productIssue} onResume={openCheckout} />}
         {view === 'cart' && (
-          <section className="mx-auto max-w-3xl" aria-labelledby="cart-heading">
-            <h1 id="cart-heading" className="mb-5 text-2xl font-extrabold">
-              Giỏ hàng
-            </h1>
+          <section className="shop-inner" aria-labelledby="cart-heading">
+            <div className="shop-section-head">
+              <h1 id="cart-heading" className="shop-heading">Giỏ hàng</h1>
+              {cartCount > 0 && <button type="button" className="shop-button shop-button-light" onClick={() => navigate('menu')}>Thêm món</button>}
+            </div>
+            {cancelNotice && <p role="status" className="shop-feedback shop-feedback-note">Đã hủy đơn. Bạn có thể sửa giỏ và đặt lại.</p>}
             {cartState.error ? (
-              <div className="rounded-2xl bg-red-50 p-6 text-red-800" role="alert">
+              <div className="shop-feedback shop-feedback-error" role="alert">
                 <p>{cartState.error}</p>
-                <button
-                  className="mt-3 font-bold underline"
-                  onClick={() => updateCart([])}
-                >
-                  Xóa dữ liệu giỏ hàng lỗi
-                </button>
+                <button className="shop-button shop-button-light" type="button" onClick={() => updateCart([])}>Xóa giỏ hàng lỗi</button>
               </div>
-            ) : cart.length === 0 ? (
-              <div className="rounded-2xl bg-white p-8 text-center">
-                <p className="text-stone-600">Giỏ hàng của bạn đang trống.</p>
-                <button
-                  className="mt-4 rounded-xl bg-amber-700 px-5 py-3 font-bold text-white"
-                  onClick={() => setView('menu')}
-                >
-                  Chọn món
-                </button>
+            ) : !cart.length ? (
+              <div className="shop-empty">
+                <p>Giỏ hàng của bạn đang trống.</p>
+                <button className="shop-button" type="button" onClick={() => navigate('menu')}>Chọn món</button>
               </div>
             ) : (
-              <div className="space-y-4">
-                {cart.map((line, index) => {
-                  const sizeName =
-                    pricing?.sizes.find((size) => size.code === line.sizeCode)
-                      ?.name ?? line.sizeCode;
-                  const toppings = line.toppingIds
-                    .map(
-                      (id) =>
-                        pricing?.toppings.find((topping) => topping.id === id)
-                          ?.name,
-                    )
-                    .filter((name): name is string => Boolean(name));
-                  return (
-                    <article
-                      key={`${line.productId}-${line.sizeCode}-${line.toppingIds.join('-')}`}
-                      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-4"
-                    >
-                      <div>
-                        <h2 className="font-bold">{line.productName}</h2>
-                        <p className="text-sm text-stone-500">
-                          Size {sizeName}
-                          {toppings.length ? ` · ${toppings.join(', ')}` : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <button
-                          aria-label={`Giảm số lượng ${line.productName}`}
-                          className="h-9 w-9 rounded-full border border-stone-300"
-                          onClick={() => changeQuantity(index, -1)}
-                          disabled={Boolean(orderId)}
-                        >
-                          −
-                        </button>
-                        <span className="min-w-5 text-center">{line.quantity}</span>
-                        <button
-                          aria-label={`Tăng số lượng ${line.productName}`}
-                          className="h-9 w-9 rounded-full border border-stone-300"
-                          onClick={() => changeQuantity(index, 1)}
-                          disabled={Boolean(orderId)}
-                        >
-                          +
-                        </button>
-                        <button
-                          className="ml-2 text-sm font-semibold text-red-700 underline"
-                          onClick={() => changeQuantity(index, -line.quantity)}
-                          disabled={Boolean(orderId)}
-                        >
-                          Xóa
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
-                <div className="rounded-2xl bg-white p-5">
-                  <div className="flex justify-between text-lg font-extrabold">
-                    <span>Tạm tính</span>
-                    <span>{formatPrice(cartTotal)}</span>
-                  </div>
-                  {orderId ? (
-                    <div className="mt-5">
-                      <p className="mb-3 text-sm text-stone-600">
-                        Đơn {orderId.slice(0, 8)} · chọn phương thức thanh toán
-                      </p>
-                      <div className="mb-4 flex gap-3">
-                        {(['WALLET', 'CARD'] as const).map((method) => (
-                          <label
-                            key={method}
-                            className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2"
-                          >
-                            <input
-                              type="radio"
-                              name="payment-method"
-                              value={method}
-                              checked={paymentMethod === method}
-                              onChange={() => setPaymentMethod(method)}
-                              disabled={Boolean(paymentKey)}
-                            />
-                            {method === 'WALLET' ? 'Ví điện tử' : 'Thẻ'}
-                          </label>
-                        ))}
-                      </div>
-                      {paymentResult && paymentResult.status !== 'SUCCESS' && (
-                        <p className="mb-3 text-sm text-amber-800" role="status">
-                          Trạng thái lần thanh toán: {paymentResult.status}
-                          {paymentResult.paymentAttemptId
-                            ? ` · ${paymentResult.paymentAttemptId.slice(0, 8)}`
-                            : ''}
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="mt-2 text-sm text-stone-500">
-                      Giá cuối cùng được API xác nhận khi tạo đơn.
-                    </p>
-                  )}
-                  <button
-                    className="mt-5 w-full rounded-xl bg-amber-700 px-5 py-3 font-bold text-white disabled:cursor-not-allowed disabled:bg-stone-300"
-                    disabled={checkoutLoading || !pricing}
-                    onClick={() => void checkout()}
-                  >
-                    {checkoutLoading
-                      ? 'Đang xử lý…'
-                      : orderId
-                        ? paymentResult?.status === 'UNKNOWN' ||
-                          paymentResult?.status === 'PROCESSING'
-                          ? 'Kiểm tra lại thanh toán'
-                          : 'Thanh toán mock'
-                        : token
-                          ? 'Tạo đơn & thanh toán'
-                          : 'Đăng nhập để thanh toán'}
-                  </button>
+              <div className="shop-checkout-grid">
+                <div className="shop-panel shop-cart-lines">
+                  {cart.map((line, index) => {
+                    const product = products.find(({ id }) => id === line.productId);
+                    const unavailable = !product || remainingStock(product) <= 0;
+                    const locked = Boolean(draft) || checkingAccount || checkoutLoading;
+                    const item = checkoutItems[index];
+                    return (
+                      <article key={item.key} className="shop-cart-row">
+                        {product && <div className="shop-cart-photo"><ProductPhoto product={product} sizes="80px" /></div>}
+                        <div className="shop-cart-item">
+                          <h2>{line.productName}</h2>
+                          <p>{item.detail}</p>
+                          <strong>{pricing ? formatPrice(item.amount) : '—'}</strong>
+                        </div>
+                        <div className="shop-cart-action">
+                          <div className="shop-quantity">
+                            <button type="button" aria-label={'Giảm số lượng ' + line.productName} onClick={() => changeQuantity(index, -1)} disabled={locked}>−</button>
+                            <span>{line.quantity}</span>
+                            <button type="button" aria-label={'Tăng số lượng ' + line.productName} onClick={() => changeQuantity(index, 1)} disabled={locked || unavailable}>+</button>
+                          </div>
+                          <button type="button" className="shop-text-button" onClick={() => changeQuantity(index, -line.quantity)} disabled={locked}>Xóa</button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
+                <aside className="shop-panel shop-summary" aria-label="Tóm tắt giỏ hàng">
+                  <h2>Tóm tắt</h2>
+                  <p>{cartCount} ly · Nhận tại quầy</p>
+                  <div className="shop-total"><span>Tạm tính</span><strong>{pricing ? formatPrice(cartTotal) : '—'}</strong></div>
+                  {cartStockIssue && <p className="shop-stock-error" role="alert">Tồn kho đã thay đổi. Hãy giảm số lượng trước khi tiếp tục.</p>}
+                  <button type="button" className="shop-button"
+                    disabled={checkoutLoading || checkingAccount || (!pricing && !draft) || Boolean(cartStockIssue)}
+                    onClick={openCheckout}>
+                    {draft ? 'Mở đơn đang xử lý' : token ? 'Tiếp tục thanh toán' : 'Đăng nhập để thanh toán'}
+                  </button>
+                </aside>
               </div>
             )}
           </section>
         )}
-
+        {view === 'checkout' && <CheckoutPanel
+          draft={draft} items={checkoutItems} estimatedTotal={cartTotal} method={draft?.method ?? paymentMethod}
+          busy={checkoutLoading || checkingAccount} canSubmit={Boolean(account && (draft || (cart.length && pricing && !cartStockIssue)))}
+          stockIssue={cartStockIssue} feedback={checkoutFeedback}
+          onMethod={choosePayment} onReview={() => void reviewOrder()} onPay={() => void payOrder()}
+          onCancel={() => void cancelOrder()} onCheckOrder={() => void checkOrder()} onBack={() => navigate('cart')}
+        />}
         {view === 'auth' && (
-          <section
-            className="mx-auto max-w-md rounded-2xl bg-white p-6 shadow-sm"
-            aria-labelledby="auth-heading"
-          >
-            <h1 id="auth-heading" className="mb-5 text-2xl font-extrabold">
-              {authMode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản'}
-            </h1>
-            <form className="space-y-4" onSubmit={(event) => void submitAuth(event)}>
-              {authMode === 'register' && (
-                <label className="block text-sm font-semibold">
-                  Họ tên
-                  <input
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5"
-                    value={fullName}
-                    onChange={(event) => setFullName(event.target.value)}
-                    required
-                    maxLength={120}
-                    autoComplete="name"
-                  />
-                </label>
-              )}
-              <label className="block text-sm font-semibold">
-                Email
-                <input
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5"
-                  type="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  required
-                  maxLength={254}
-                  autoComplete="email"
-                />
-              </label>
-              <label className="block text-sm font-semibold">
-                Mật khẩu
-                <input
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5"
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  required
-                  minLength={authMode === 'register' ? 8 : undefined}
-                  maxLength={72}
-                  autoComplete={
-                    authMode === 'register' ? 'new-password' : 'current-password'
-                  }
-                />
-              </label>
-              <button
-                className="w-full rounded-xl bg-amber-700 px-4 py-3 font-bold text-white disabled:bg-stone-300"
-                disabled={authLoading}
-              >
-                {authLoading
-                  ? 'Đang xử lý…'
-                  : authMode === 'login'
-                    ? 'Đăng nhập'
-                    : 'Đăng ký'}
-              </button>
-            </form>
-            <button
-              className="mt-4 text-sm font-semibold text-amber-800 underline"
-              onClick={() =>
-                setAuthMode(authMode === 'login' ? 'register' : 'login')
-              }
-            >
-              {authMode === 'login'
-                ? 'Chưa có tài khoản? Đăng ký'
-                : 'Đã có tài khoản? Đăng nhập'}
-            </button>
-          </section>
-        )}
-
-        {view === 'history' && (
-          <section aria-labelledby="history-heading">
-            <h1 id="history-heading" className="mb-5 text-2xl font-extrabold">
-              Lịch sử đơn hàng
-            </h1>
-            {historyLoading ? (
-              <p role="status">Đang tải đơn hàng…</p>
-            ) : history?.items.length ? (
-              <div className="space-y-3">
-                {history.items.map((order) => (
-                  <article key={order.id} className="rounded-2xl bg-white p-5">
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <p className="font-bold">Đơn {order.id.slice(0, 8)}</p>
-                      <span className="text-sm font-semibold text-amber-800">
-                        {statusLabel[order.status] ?? order.status}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-sm text-stone-500">
-                      {new Date(order.createdAt).toLocaleString('vi-VN')}
-                    </p>
-                    <ul className="mt-3 space-y-1 text-sm">
-                      {order.items.map((item) => (
-                        <li key={item.id} className="flex justify-between gap-3">
-                          <span>
-                            {item.quantity} × {item.productName} ({item.sizeSnapshot.name})
-                          </span>
-                          <span>{formatPrice(item.lineTotal)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="mt-3 text-right font-extrabold">
-                      Tổng: {formatPrice(order.totalAmount)}
-                    </p>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <p className="rounded-2xl bg-white p-8 text-center text-stone-500">
-                Chưa có đơn hàng nào.
-              </p>
-            )}
-          </section>
-        )}
-
-        {view === 'confirmation' && paymentResult && (
-          <section
-            className="mx-auto max-w-lg rounded-2xl bg-white p-8 text-center shadow-sm"
-            aria-labelledby="confirmation-heading"
-          >
-            <span className="text-5xl" aria-hidden="true">
-              ✓
-            </span>
-            <h1 id="confirmation-heading" className="mt-3 text-2xl font-extrabold">
-              Đặt hàng thành công
-            </h1>
-            <p className="mt-2 text-stone-600">
-              Mã đơn: <strong>{paymentResult.orderId}</strong>
-            </p>
-            <p className="mt-1 text-stone-600">
-              Trạng thái: {statusLabel[paymentResult.orderStatus] ?? paymentResult.orderStatus}
-            </p>
-            <p className="mt-1 font-bold">
-              Tổng tiền: {formatPrice(paymentResult.amount)}
-            </p>
-            <div className="mt-6 flex justify-center gap-3">
-              <button
-                className="rounded-xl bg-amber-700 px-4 py-2.5 font-bold text-white"
-                onClick={showHistory}
-              >
-                Xem đơn hàng
-              </button>
-              <button
-                className="rounded-xl border border-stone-300 px-4 py-2.5 font-bold"
-                onClick={() => setView('menu')}
-              >
-                Về menu
-              </button>
+          <section className="shop-auth shop-panel" aria-labelledby="auth-heading">
+            <div className="shop-auth-image" aria-hidden="true" />
+            <div className="shop-auth-content">
+              <h1 id="auth-heading" className="shop-heading">{authMode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản'}</h1>
+              {authDestination === 'checkout' && <p>Đăng nhập để tiếp tục với giỏ hàng của bạn.</p>}
+              {authDestination === 'history' && <p>Đăng nhập để xem đơn hàng của bạn.</p>}
+              <form onSubmit={(event) => void submitAuth(event)}>
+                {authMode === 'register' && (
+                  <label>Họ tên<input className="shop-field" value={fullName} onChange={(event) => setFullName(event.target.value)}
+                    required maxLength={120} autoComplete="name" /></label>
+                )}
+                <label>Email<input className="shop-field" type="email" value={email} onChange={(event) => setEmail(event.target.value)}
+                  required maxLength={254} autoComplete="email" /></label>
+                <label>Mật khẩu<input className="shop-field" type="password" value={password} onChange={(event) => setPassword(event.target.value)}
+                  required minLength={authMode === 'register' ? 8 : undefined} maxLength={72}
+                  autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} /></label>
+                {authError && <p id="auth-error" ref={authErrorRef} tabIndex={-1} role="alert"
+                  className="shop-feedback shop-feedback-error">{authError}</p>}
+                <button className="shop-button" aria-describedby={authError ? 'auth-error' : undefined}
+                  disabled={authLoading}>{authLoading ? 'Đang xử lý…' : authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}</button>
+              </form>
+              <button className="shop-text-button" type="button" onClick={() => {
+                setAuthError(null);
+                setAuthMode(authMode === 'login' ? 'register' : 'login');
+              }}>{authMode === 'login' ? 'Chưa có tài khoản? Đăng ký' : 'Đã có tài khoản? Đăng nhập'}</button>
             </div>
           </section>
         )}
-      </div>
-
-      {detailLoading && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40">
-          <p className="rounded-xl bg-white px-5 py-3" role="status">
-            Đang tải chi tiết món…
-          </p>
-        </div>
+        {view === 'history' && token && <CustomerOrders history={history} loading={historyLoading} error={historyError}
+          page={historyPage} resumeId={draft?.order?.id} liveTracking={hasActiveOrders} onResume={openCheckout}
+          onMenu={() => navigate('menu')} onPage={(page) => void showHistory(page)} />}
+        {view === 'confirmation' && paymentResult && token && (
+          <Receipt payment={paymentResult} showHistory={() => void showHistory()} backToMenu={() => navigate('menu')} />
+        )}
+      </main>
+      {selectedProduct && pricing && <ProductDialog product={selectedProduct} pricing={pricing} maximum={remainingStock(selectedProduct)}
+        onClose={() => setSelectedProduct(null)} onAdd={addToCart} />}
+      {accountDialogOpen && account && token && (
+        <AccountSettingsDialog account={account} token={token} onClose={() => setAccountDialogOpen(false)} />
       )}
-      {selectedProduct && pricing && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelectedProduct(null);
-          }}
-        >
-          <section
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-6 sm:rounded-3xl"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="product-dialog-heading"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="product-dialog-heading"
-                  className="text-xl font-extrabold"
-                >
-                  {selectedProduct.name}
-                </h2>
-                <p className="mt-1 text-amber-800">
-                  Giá gốc {formatPrice(selectedProduct.basePrice)}
-                </p>
-              </div>
-              <button
-                className="rounded-full border border-stone-300 px-3 py-1"
-                onClick={() => setSelectedProduct(null)}
-                aria-label="Đóng chi tiết món"
-              >
-                Đóng
-              </button>
-            </div>
-            <fieldset className="mt-5">
-              <legend className="mb-2 font-bold">Chọn size</legend>
-              <div className="flex flex-wrap gap-2">
-                {pricing.sizes.map((size) => (
-                  <label
-                    key={size.code}
-                    className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2"
-                  >
-                    <input
-                      type="radio"
-                      name="size"
-                      value={size.code}
-                      checked={selectedSize === size.code}
-                      onChange={() => setSelectedSize(size.code)}
-                    />
-                    {size.name} (+{formatPrice(size.priceAdjustment)})
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="mt-5">
-              <legend className="mb-2 font-bold">Topping (không bắt buộc)</legend>
-              <div className="space-y-2">
-                {pricing.toppings.map((topping) => (
-                  <label
-                    key={topping.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-stone-200 px-3 py-2"
-                  >
-                    <span className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={selectedToppings.includes(topping.id)}
-                        onChange={(event) =>
-                          setSelectedToppings((current) =>
-                            event.target.checked
-                              ? [...current, topping.id]
-                              : current.filter((id) => id !== topping.id),
-                          )
-                        }
-                      />
-                      {topping.name}
-                    </span>
-                    <span>+{formatPrice(topping.priceAdjustment)}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <button
-              className="mt-6 w-full rounded-xl bg-amber-700 px-4 py-3 font-bold text-white"
-              onClick={addToCart}
-            >
-              Thêm vào giỏ
-            </button>
-          </section>
-        </div>
-      )}
-    </main>
+    </div>
   );
 }

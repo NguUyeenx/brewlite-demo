@@ -5,7 +5,7 @@ autonumber
 title Checkout sequence (FR-04–FR-09)
 
 actor Customer
-participant "Next.js UI\n(planned checkout)" as UI
+participant "Next.js Storefront\n(apps/web)" as UI
 participant "NestJS API" as API
 database "PostgreSQL" as DB
 participant "Payment Mock" as Pay

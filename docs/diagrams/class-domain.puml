@@ -4,11 +4,20 @@ skinparam classAttributeIconSize 0
 skinparam nodesep 50
 skinparam ranksep 50
 
-title BrewLite domain model (implemented core + planned optional domain)
+title BrewLite domain model (implemented core + RBAC/operations + planned optional domain)
+
+enum UserRole {
+  CUSTOMER
+  STAFF
+  ADMIN
+}
 
 enum OrderStatus {
   PENDING
   PAID
+  PREPARING
+  READY
+  COMPLETED
   PAYMENT_FAILED
   CANCELLED
 }
@@ -38,6 +47,9 @@ class User {
   - email: String
   - passwordHash: String
   - fullName: String
+  - role: UserRole
+  - isActive: Boolean
+  - sessionVersion: Int
 }
 
 class Product {
@@ -45,6 +57,7 @@ class Product {
   - name: String
   - basePrice: VND
   - stock: Int
+  - imageUrl: String?
 }
 
 class Order {
@@ -107,6 +120,6 @@ note right of Payment
 end note
 note bottom of Promotion
   Optional domain design only;
-  not implemented in the current MVP.
+  not implemented in the current release.
 end note
 @enduml

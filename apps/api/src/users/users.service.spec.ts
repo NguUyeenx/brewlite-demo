@@ -44,4 +44,50 @@ describe('UsersService', () => {
       fullName: 'Nguyen Van A',
     });
   });
+
+  it('updates own account under pessimistic_write lock and bumps sessionVersion when requested', async () => {
+    const existing = {
+      id: 'user-id',
+      email: 'old@example.com',
+      fullName: 'Old Name',
+      passwordHash: '$2b$12$old-hash',
+      isActive: true,
+      sessionVersion: 1,
+    } as User;
+    const queryBuilder = {
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(existing),
+    };
+    const transactionalRepo = {
+      createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
+      save: jest.fn().mockImplementation((value: User) => Promise.resolve(value)),
+    };
+    const manager = {
+      getRepository: jest.fn().mockReturnValue(transactionalRepo),
+    };
+    const repository = {
+      manager: {
+        transaction: jest.fn((callback: (m: typeof manager) => Promise<User | null>) =>
+          callback(manager),
+        ),
+      },
+    };
+    const service = new UsersService(repository as never);
+
+    const updated = await service.updateOwnAccount('user-id', {
+      fullName: ' New Name ',
+      email: ' New@Example.COM ',
+      expectedPasswordHash: '$2b$12$old-hash',
+      bumpSessionVersion: true,
+    });
+
+    expect(queryBuilder.setLock).toHaveBeenCalledWith('pessimistic_write');
+    expect(updated).toMatchObject({
+      fullName: 'New Name',
+      email: 'new@example.com',
+      sessionVersion: 2,
+    });
+  });
 });

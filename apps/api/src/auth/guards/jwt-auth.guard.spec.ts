@@ -2,11 +2,15 @@ import { ExecutionContext } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { JwtStrategy } from '../strategies/jwt.strategy';
+import { UserRole } from '../../users/user.entity';
+import { UsersService } from '../../users/users.service';
 
 const TEST_JWT_SECRET = 'phase-three-test-only-secret-0123456789abcdef';
 const testUser = {
   userId: '00000000-0000-4000-8000-000000000001',
   email: 'user@example.com',
+  fullName: 'Brew Lite Customer',
+  role: UserRole.CUSTOMER,
 };
 
 describe('JWT authentication guard and strategy', () => {
@@ -18,7 +22,11 @@ describe('JWT authentication guard and strategy', () => {
   beforeEach(() => {
     const verifyingJwt = new JwtService({ secret: TEST_JWT_SECRET });
     signingJwt = new JwtService({ secret: TEST_JWT_SECRET });
-    guard = new JwtAuthGuard(new JwtStrategy(verifyingJwt));
+    const users = { findById: jest.fn().mockResolvedValue({
+      id: testUser.userId, email: testUser.email, fullName: testUser.fullName,
+      role: testUser.role, isActive: true, sessionVersion: 0,
+    }) } as unknown as UsersService;
+    guard = new JwtAuthGuard(new JwtStrategy(verifyingJwt, users));
     request = { headers: {} };
     context = {
       switchToHttp: () => ({ getRequest: () => request }),

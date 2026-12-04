@@ -18,6 +18,9 @@ import { InventoryReservation } from '../inventory/inventory-reservation.entity'
 export enum OrderStatus {
   PENDING = 'PENDING',
   PAID = 'PAID',
+  PREPARING = 'PREPARING',
+  READY = 'READY',
+  COMPLETED = 'COMPLETED',
   PAYMENT_FAILED = 'PAYMENT_FAILED',
   CANCELLED = 'CANCELLED',
 }

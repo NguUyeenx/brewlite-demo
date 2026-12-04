@@ -28,6 +28,6 @@ import { JwtStrategy } from './strategies/jwt.strategy';
   ],
   controllers: [AuthController],
   providers: [AuthService, PasswordHasherService, JwtStrategy, JwtAuthGuard],
-  exports: [JwtAuthGuard, JwtStrategy],
+  exports: [JwtAuthGuard, JwtStrategy, PasswordHasherService],
 })
 export class AuthModule {}

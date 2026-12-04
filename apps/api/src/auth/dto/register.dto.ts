@@ -12,7 +12,7 @@ import {
 import { ApiProperty } from '@nestjs/swagger';
 
 @ValidatorConstraint({ name: 'mvpPasswordPolicy', async: false })
-class MvpPasswordPolicyConstraint implements ValidatorConstraintInterface {
+export class MvpPasswordPolicyConstraint implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     if (typeof value !== 'string') {
       return false;

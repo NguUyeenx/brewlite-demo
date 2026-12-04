@@ -4,6 +4,7 @@ import { CreateProductBaseline1760000000000 } from '../database/migrations/17600
 import { CreateUsersTable1761000000000 } from '../database/migrations/1761000000000-create-users-table';
 import { CreateOrdersInventory1762000000000 } from '../database/migrations/1762000000000-create-orders-inventory';
 import { CreatePaymentAttempts1763000000000 } from '../database/migrations/1763000000000-create-payment-attempts';
+import { AddRolesAndFulfillment1764000000000 } from '../database/migrations/1764000000000-add-roles-and-fulfillment';
 import { InventoryService } from '../inventory/inventory.service';
 import { InventoryReservation, ReservationStatus } from '../inventory/inventory-reservation.entity';
 import { Order, OrderStatus } from '../orders/order.entity';
@@ -32,7 +33,7 @@ integrationDescribe('Payments PostgreSQL workflow integration', () => {
       type: 'postgres',
       url: process.env.TEST_DATABASE_URL,
       entities: [Product, User, Order, OrderItem, InventoryReservation, InventoryReservationItem, PaymentAttempt],
-      migrations: [CreateProductBaseline1760000000000, CreateUsersTable1761000000000, CreateOrdersInventory1762000000000, CreatePaymentAttempts1763000000000],
+      migrations: [CreateProductBaseline1760000000000, CreateUsersTable1761000000000, CreateOrdersInventory1762000000000, CreatePaymentAttempts1763000000000, AddRolesAndFulfillment1764000000000],
       synchronize: false,
       migrationsRun: false,
     });

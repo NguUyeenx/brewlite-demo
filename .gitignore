@@ -6,3 +6,11 @@
 **/coverage/
 **/dist/
 *.tsbuildinfo
+.local-run/
+.vercel/
+**/playwright-report/
+**/test-results/
+**/blob-report/
+backups/
+.release-tag
+.previous-release-tag

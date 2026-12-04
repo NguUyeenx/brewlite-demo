@@ -11,11 +11,14 @@ import request from 'supertest';
 import { HttpExceptionFilter } from '../common/http-exception.filter';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 describe('AuthController HTTP contract', () => {
   let app: INestApplication;
   let register: jest.Mock;
   let login: jest.Mock;
+  let updateProfile: jest.Mock;
+  let changePassword: jest.Mock;
 
   const response = {
     user: {
@@ -29,12 +32,27 @@ describe('AuthController HTTP contract', () => {
   beforeAll(async () => {
     register = jest.fn();
     login = jest.fn();
+    updateProfile = jest.fn();
+    changePassword = jest.fn();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
       providers: [
-        { provide: AuthService, useValue: { register, login } },
+        { provide: AuthService, useValue: { register, login, updateProfile, changePassword } },
       ],
-    }).compile();
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate: (context: { switchToHttp: () => { getRequest: () => Record<string, unknown> } }) => {
+          context.switchToHttp().getRequest().user = {
+            userId: response.user.id,
+            fullName: response.user.fullName,
+            email: response.user.email,
+            role: 'CUSTOMER',
+          };
+          return true;
+        },
+      })
+      .compile();
 
     app = module.createNestApplication();
     app.useGlobalPipes(
@@ -64,6 +82,8 @@ describe('AuthController HTTP contract', () => {
   beforeEach(() => {
     register.mockReset().mockResolvedValue(response);
     login.mockReset().mockResolvedValue(response);
+    updateProfile.mockReset().mockResolvedValue(response);
+    changePassword.mockReset().mockResolvedValue(response);
   });
 
   it('POST /auth/register returns HTTP 201 and the shared public response shape', async () => {
@@ -133,5 +153,57 @@ describe('AuthController HTTP contract', () => {
       .send({ email: 'user@example.com', password: 'a-long-test-password' })
       .expect(401);
     expect(result.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+  });
+
+  it('PATCH /auth/me validates input, forbids role elevation fields, and forwards to AuthService', async () => {
+    await request(app.getHttpServer())
+      .patch('/auth/me')
+      .send({ fullName: 'New Name', role: 'ADMIN' })
+      .expect(400);
+    expect(updateProfile).not.toHaveBeenCalled();
+
+    const result = await request(app.getHttpServer())
+      .patch('/auth/me')
+      .send({
+        fullName: ' Nguyen Van B ',
+        email: ' NEW@Example.COM ',
+        currentPassword: 'a-long-test-password',
+      })
+      .expect(200);
+
+    expect(result.body).toEqual(response);
+    expect(updateProfile).toHaveBeenCalledWith(
+      response.user.id,
+      expect.objectContaining({
+        fullName: 'Nguyen Van B',
+        email: 'new@example.com',
+        currentPassword: 'a-long-test-password',
+      }),
+    );
+  });
+
+  it('PATCH /auth/me/password enforces password policy and forwards to AuthService', async () => {
+    await request(app.getHttpServer())
+      .patch('/auth/me/password')
+      .send({ currentPassword: 'old-password', newPassword: 'short' })
+      .expect(400);
+    expect(changePassword).not.toHaveBeenCalled();
+
+    const result = await request(app.getHttpServer())
+      .patch('/auth/me/password')
+      .send({
+        currentPassword: 'old-password',
+        newPassword: 'BrandNewPassword!2026',
+      })
+      .expect(200);
+
+    expect(result.body).toEqual(response);
+    expect(changePassword).toHaveBeenCalledWith(
+      response.user.id,
+      expect.objectContaining({
+        currentPassword: 'old-password',
+        newPassword: 'BrandNewPassword!2026',
+      }),
+    );
   });
 });

@@ -1,38 +1,56 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { UserRole } from '../../users/user.entity';
+import { UsersService } from '../../users/users.service';
 
 export interface AuthenticatedUser {
   userId: string;
   email: string;
 }
 
+export interface AccountIdentity extends AuthenticatedUser {
+  fullName: string;
+  role: UserRole;
+}
+
 interface AccessTokenPayload {
   sub?: unknown;
-  email?: unknown;
+  sessionVersion?: unknown;
 }
 
 @Injectable()
 export class JwtStrategy {
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly users: UsersService,
+  ) {}
 
-  async authenticate(token: string): Promise<AuthenticatedUser> {
+  async authenticate(token: string): Promise<AccountIdentity> {
+    let payload: AccessTokenPayload;
     try {
-      const payload = await this.jwtService.verifyAsync<AccessTokenPayload>(
+      payload = await this.jwtService.verifyAsync<AccessTokenPayload>(
         token,
         { algorithms: ['HS256'] },
       );
-      if (
-        typeof payload.sub !== 'string' ||
-        typeof payload.email !== 'string'
-      ) {
-        throw new Error('Required token claims are missing.');
-      }
-      return { userId: payload.sub, email: payload.email };
     } catch {
-      throw new UnauthorizedException({
-        code: 'INVALID_ACCESS_TOKEN',
-        message: 'A valid bearer token is required.',
-      });
+      throw this.invalidToken();
     }
+
+    if (typeof payload.sub !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.sub)) {
+      throw this.invalidToken();
+    }
+    const user = await this.users.findById(payload.sub);
+    if (!user?.isActive || user.sessionVersion !== (payload.sessionVersion ?? 0)) {
+      throw this.invalidToken();
+    }
+    return { userId: user.id, email: user.email, fullName: user.fullName, role: user.role };
+  }
+
+  private invalidToken(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: 'INVALID_ACCESS_TOKEN',
+      message: 'A valid bearer token is required.',
+    });
   }
 }

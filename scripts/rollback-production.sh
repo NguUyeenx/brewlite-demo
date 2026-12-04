@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# RETIRED: legacy Ubuntu/Compose rollback; active production uses Vercel + Render rollback.
+# Ubuntu Server rollback script: restores the previously tagged local Docker images without reverting DB migrations.
 set -Eeuo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
-if [[ ! -s .previous-release-sha ]]; then
-  printf '[rollback] No previous successful release is recorded.\n' >&2
+if [[ ! -s .previous-release-tag ]]; then
+  printf '[rollback] No previous successful release tag recorded in .previous-release-tag.\n' >&2
   exit 1
 fi
 
-release_sha=$(<.previous-release-sha)
-printf '[rollback] Redeploying application image %s.\n' "$release_sha"
-RELEASE_SHA="$release_sha" bash ./deploy-production.sh
+previous_tag=$(tr -d '\r\n' < .previous-release-tag)
+compose=(docker compose --env-file .env -f docker-compose.prod.yml)
+
+printf '[rollback] Restoring release %s (no rebuild, no schema revert).\n' "$previous_tag"
+RELEASE_TAG="$previous_tag" "${compose[@]}" up -d --no-build --wait --wait-timeout 180 api web proxy
+
+printf '%s\n' "$previous_tag" > .release-tag.tmp
+mv .release-tag.tmp .release-tag
+printf '[rollback] Release %s is active.\n' "$previous_tag"

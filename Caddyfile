@@ -1,10 +1,13 @@
-# RETIRED: legacy Ubuntu/Caddy deployment configuration; active production uses Vercel + Render.
-{$WEB_DOMAIN} {
+# Ubuntu production reverse proxy (single-origin: web at /, API at /api/*).
+# Set SITE_ADDRESS=:80 for VM/IP/Cloudflare Tunnel, or a public domain (e.g. brew.example.com) for automatic Let's Encrypt HTTPS.
+{$SITE_ADDRESS::80} {
   encode zstd gzip
-  reverse_proxy web:3000
-}
 
-{$API_DOMAIN} {
-  encode zstd gzip
-  reverse_proxy api:3001
+  handle_path /api/* {
+    reverse_proxy api:3001
+  }
+
+  handle {
+    reverse_proxy web:3000
+  }
 }

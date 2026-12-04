@@ -15,6 +15,8 @@ import { InventoryModule } from './inventory/inventory.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CreatePaymentAttempts1763000000000 } from './database/migrations/1763000000000-create-payment-attempts';
 import { PaymentsModule } from './payments/payments.module';
+import { AddRolesAndFulfillment1764000000000 } from './database/migrations/1764000000000-add-roles-and-fulfillment';
+import { OperationsModule } from './operations/operations.module';
 
 @Module({
   imports: [
@@ -33,6 +35,7 @@ import { PaymentsModule } from './payments/payments.module';
           CreateUsersTable1761000000000,
           CreateOrdersInventory1762000000000,
           CreatePaymentAttempts1763000000000,
+          AddRolesAndFulfillment1764000000000,
         ],
         retryAttempts: 1,
         retryDelay: 1000,
@@ -44,6 +47,7 @@ import { PaymentsModule } from './payments/payments.module';
     OrdersModule,
     InventoryModule,
     PaymentsModule,
+    OperationsModule,
   ],
   controllers: [HealthController],
 })

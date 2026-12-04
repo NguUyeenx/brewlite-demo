@@ -7,15 +7,24 @@ import {
   ValidationError,
   ValidationPipe,
 } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const httpInstance = app.getHttpAdapter().getInstance() as { disable?: (setting: string) => void };
+  httpInstance.disable?.('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   const configService = app.get(ConfigService);
   const corsOrigins = configService.getOrThrow<string[]>('CORS_ORIGIN');
   app.enableCors({
     origin: corsOrigins,
-    methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: false,
   });
 

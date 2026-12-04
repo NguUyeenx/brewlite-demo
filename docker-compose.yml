@@ -33,6 +33,7 @@ services:
       DB_LOGGING: "false"
       MOCK_PAYMENT_RESULT: ${MOCK_PAYMENT_RESULT:-success}
       MOCK_PAYMENT_TIMEOUT: ${MOCK_PAYMENT_TIMEOUT:-false}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-false}
     command:
       [
         "sh",

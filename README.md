@@ -35,25 +35,29 @@ Xem menu → Chọn size/topping → Giỏ hàng → Đặt đơn → Thanh toá
 ```
 brewlite/
 ├── apps/
-│   ├── web/                  # Next.js
-│   └── api/                  # NestJS
-├── docs/
-│   ├── requirements/         # context-and-scope, srs, uc-checkout-spec
-│   ├── diagrams/             # UML sources/exports; README records export status
-│   ├── architecture/         # overview.md, adr/
-│   ├── traceability-matrix.md
-│   ├── deployment.md
-│   └── production.env.example  # legacy Ubuntu/Compose template; retired
-├── tests/                    # index cho API tests và browser E2E
-├── .github/workflows/        # ci.yml, cd.yml
-├── docker-compose.yml
-├── .env.example
+│   ├── web/                      # Frontend (Next.js App Router + PWA)
+│   │   ├── src/
+│   │   │   ├── app/              # Routes (/, /staff, /admin, /admin/menu), layout, manifest
+│   │   │   ├── components/       # UI components (storefront/, operations/, account/, pwa/)
+│   │   │   └── lib/              # HTTP client (api.ts) & session store (session.ts)
+│   │   └── e2e/                  # Playwright Chromium E2E tests
+│   └── api/                      # Backend (NestJS modular monolith + TypeORM)
+│       ├── src/                  # Domain modules (auth, users, products, pricing, orders, inventory, payments, operations)
+│       └── test/                 # NestJS HTTP E2E tests
+├── docs/                         # SRS, UML diagrams, architecture, ADRs, deployment runbook
+├── scripts/                      # Ubuntu deploy & rollback scripts
+├── tests/                        # Test index
+├── .github/workflows/            # ci.yml, cd.yml
+├── docker-compose.yml            # Local full-stack Compose
+├── docker-compose.prod.yml       # Ubuntu + Caddy + optional Cloudflare Tunnel Compose
+├── Caddyfile                     # Single-origin reverse proxy (/ -> web, /api/* -> api)
+├── run.bat                       # Windows interactive & CLI runner (Frontend / Backend / Docker)
 └── README.md
 ```
 
 ## Yêu cầu môi trường
 
-- Node.js >= 24.9 và npm (bộ test Jest/Nest ESM cần Node 24.9+)
+- Node.js >= 22 LTS (khuyến nghị 22.x hoặc 24.9+) và npm
 - Docker và Docker Compose v2
 - Git
 
@@ -121,10 +125,39 @@ Chỉ commit `.env.example`; **không** commit `.env` hoặc secret thật.
 | `POSTGRES_PASSWORD` | Mật khẩu DB local, đồng bộ với `DATABASE_URL` | Placeholder local trong `.env.example` |
 | `JWT_SECRET` | Khóa ký JWT, tối thiểu 32 bytes UTF-8 | Tạo giá trị riêng, không dùng placeholder production |
 | `JWT_EXPIRES_IN` | Thời hạn token | `1d` |
+| `MOCK_PAYMENT_RESULT` | Kết quả mock gateway (`success` / `failure`) | `success` |
+| `SEED_DEMO_ACCOUNTS` | Bật `true` ở local để seed sẵn 3 tài khoản demo (`admin@brew.vn`, `staff@brew.vn`, `user@brew.vn`, mật khẩu `12345678`); không bật ở production | `true` (local) |
 | `NEXT_PUBLIC_API_URL` | URL API mà browser truy cập được; production cần HTTPS public domain | `http://localhost:3001` |
 | `API_HOST_PORT`, `WEB_HOST_PORT` | Cổng host chỉ bind loopback | `3001`, `3000` |
 
 ## API chính
+
+### Tài khoản và vận hành tại quầy
+
+| Vai trò | Thao tác |
+|:--|:--|
+| Khách hàng | Tự đăng ký, tìm/lọc/sắp xếp món, xem giá theo size/topping, xác nhận đơn, hủy đơn chưa thanh toán, chọn Ví hoặc Thẻ mô phỏng và theo dõi tiến độ nhận món tự động cập nhật |
+| Nhân viên | Vào `/staff` để tìm đơn theo mã hoặc tên khách, lọc theo trạng thái và xử lý đơn đã thanh toán từ lúc pha chế đến lúc giao |
+| Quản trị viên | Vào `/admin` xem KPI tổng quan vận hành và quản lý tài khoản; vào `/admin/menu` thêm món mới, sửa giá/ảnh và nhập tồn kho (`+10 kho`). Có quyền vào `/staff` |
+
+Tạo admin đầu tiên sau khi áp dụng migration. Đặt `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL` và `BOOTSTRAP_ADMIN_PASSWORD` trong môi trường chạy, rồi từ thư mục `apps/api` chạy:
+
+```sh
+npm run build
+npm run accounts:bootstrap
+```
+
+Với Compose, sau khi API healthy, có thể chạy lệnh sau từ thư mục gốc với ba biến môi trường đã đặt:
+
+```sh
+docker compose exec -e BOOTSTRAP_ADMIN_NAME -e BOOTSTRAP_ADMIN_EMAIL -e BOOTSTRAP_ADMIN_PASSWORD api npm run accounts:bootstrap
+```
+
+Sau khi đăng nhập admin, dùng màn hình quản lý để tạo tài khoản nhân viên và khách hàng mẫu. Nếu nhóm đã có admin hoạt động, lệnh khởi tạo kết thúc mà không tạo thêm tài khoản.
+
+Để tập demo, dùng hai hồ sơ trình duyệt hoặc một cửa sổ thường và một cửa sổ ẩn danh cho khách và nhân viên. Khách **xác nhận đơn** để xem tổng tiền từ API. Đơn xuất hiện tại quầy khi API ghi nhận thanh toán thành công. Nhân viên bấm **Nhận đơn và pha chế → Báo sẵn sàng → Xác nhận đã giao**, rồi xác nhận có giao đơn. Khách mở lịch sử và bấm **Cập nhật trạng thái** để đối chiếu.
+
+### Danh sách endpoint
 
 | Method | Endpoint | Mô tả | Xác thực |
 |:--|:--|:--|:--|
@@ -133,11 +166,22 @@ Chỉ commit `.env.example`; **không** commit `.env` hoặc secret thật.
 | GET | `/pricing/options` | Danh sách size/topping và phụ thu | Không |
 | POST | `/auth/register` | Đăng ký | Không |
 | POST | `/auth/login` | Đăng nhập, trả JWT | Không |
+| GET | `/auth/me` | Thông tin tài khoản và vai trò hiện tại | JWT |
+| PATCH | `/auth/me` | Tự cập nhật họ tên và/hoặc email (yêu cầu mật khẩu hiện tại khi đổi email, thu hồi JWT cũ) | JWT |
+| PATCH | `/auth/me/password` | Tự đổi mật khẩu bằng mật khẩu hiện tại (thu hồi JWT cũ, cấp lại token mới) | JWT |
 | POST | `/orders` | Tạo đơn (PENDING), cần header `Idempotency-Key` | JWT |
 | GET | `/orders/:id` | Chi tiết đơn của người dùng hiện tại | JWT |
 | GET | `/orders/me` | Lịch sử đơn của tôi | JWT |
+| DELETE | `/orders/:id` | Hủy đơn của mình khi đơn chưa thanh toán hoặc đã thất bại | JWT |
 | POST | `/payments` | Thanh toán mock, cần `Idempotency-Key` riêng | JWT |
 | GET | `/payments/:id` | Đọc trạng thái payment để reconcile/poll | JWT |
+| GET | `/admin/overview` | Thống kê doanh thu, hàng đợi, tồn kho và tài khoản | Admin |
+| GET, POST | `/admin/users` | Xem danh sách hoặc tạo tài khoản | Admin |
+| PUT | `/admin/users/:id` | Cập nhật tên, vai trò, trạng thái tài khoản và mật khẩu tùy chọn | Admin |
+| GET, POST | `/admin/products` | Danh sách món kèm bộ đếm tồn kho hoặc thêm món mới | Admin |
+| PATCH | `/admin/products/:id` | Cập nhật thông tin, giá hoặc tồn kho sản phẩm | Admin |
+| GET | `/staff/orders` | Danh sách đơn đã thanh toán và đơn tại quầy | Nhân viên hoặc admin |
+| PATCH | `/staff/orders/:id/status` | Chuyển đơn sang bước pha chế, sẵn sàng hoặc đã giao | Nhân viên hoặc admin |
 | GET | `/health` | Kiểm tra sức khỏe hệ thống | Không |
 
 ## Kiểm thử
@@ -238,7 +282,7 @@ Deploy production tự động qua GitHub Actions sau khi cấu hình GitHub Env
 - [x] MVP Sprint 1 (menu chạy được)
 - [x] CI + minh chứng success/fail (local; xem `docs/evidence/`)
 - [x] MVP Sprint 2 flow UI đã nối menu/cart/auth/order/payment/history; browser smoke thủ công pass
-- [x] API unit (126/126) + PostgreSQL integration (9/9) + API E2E (2/2) + browser E2E (2/2 local)
+- [x] API unit (31 suites / 135 tests pass trên Node 22) + PostgreSQL integration (9/9) + API E2E (2/2) + browser E2E (8/8 local)
 - [x] `docker compose up --build --wait` local; API/Web/DB healthy và HTTP smoke pass
 - [x] Migration/seed trên PostgreSQL local Compose + `/health`
 - [x] CD workflow code/configuration cho Vercel + Render

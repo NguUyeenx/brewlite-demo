@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'brewlite-shell-v1';
+const SHELL_CACHE = 'brewlite-shell-v6';
 const API_CACHE = 'brewlite-public-api-v1';
 const CURRENT_CACHES = new Set([SHELL_CACHE, API_CACHE]);
 const PRECACHE_URLS = [
@@ -6,8 +6,14 @@ const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/icon-192.svg',
   '/icon-512.svg',
+  '/brew-counter.webp',
 ];
-const PUBLIC_API_PATHS = new Set(['/products', '/pricing/options']);
+const PUBLIC_API_PATHS = new Set([
+  '/products',
+  '/pricing/options',
+  '/api/products',
+  '/api/pricing/options',
+]);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -42,12 +48,17 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   if (url.origin === self.location.origin && request.mode === 'navigate') {
+    if (url.pathname !== '/') return;
     event.respondWith(
       fetch(request)
         .then(async (response) => {
           if (response.ok) {
-            const cache = await caches.open(SHELL_CACHE);
-            await cache.put('/', response.clone());
+            try {
+              const cache = await caches.open(SHELL_CACHE);
+              await cache.put('/', response.clone());
+            } catch {
+              // A successful response can still be used when storage is unavailable.
+            }
           }
           return response;
         })
@@ -65,19 +76,27 @@ self.addEventListener('fetch', (event) => {
   if (
     url.origin === self.location.origin &&
     (url.pathname.startsWith('/_next/static/') ||
+      url.pathname.startsWith('/fonts/') ||
       url.pathname === '/manifest.webmanifest' ||
       url.pathname === '/icon-192.svg' ||
-      url.pathname === '/icon-512.svg')
+      url.pathname === '/icon-512.svg' ||
+      url.pathname === '/brew-counter.webp')
   ) {
+    const isNextAsset = url.pathname.startsWith('/_next/static/');
     event.respondWith(
-      caches.open(SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(request);
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE).catch(() => undefined);
+        const cached = await cache?.match(request).catch(() => undefined);
         if (cached) return cached;
 
         const response = await fetch(request);
-        if (response.ok) await cache.put(request, response.clone());
+        const immutable = /(?:^|,)\s*immutable\s*(?:,|$)/i.test(response.headers.get('Cache-Control') ?? '');
+        // Development chunks reuse URLs across rebuilds. Only immutable Next.js assets belong in the cache.
+        if (cache && response.ok && (!isNextAsset || immutable)) {
+          await cache.put(request, response.clone()).catch(() => {});
+        }
         return response;
-      }),
+      })(),
     );
     return;
   }
